@@ -5,6 +5,7 @@
 import { appStore } from './store.js';
 import { logger } from './logger.js';
 import { generateDbml } from './dbml-generator.js';
+import { t } from './i18n.js';
 
 export const projectService = {
   /**
@@ -12,7 +13,7 @@ export const projectService = {
    * 初回未作成時は empty: true を処理
    */
   async loadProject() {
-    appStore.showLoading('プロジェクトを読み込んでいます...');
+    appStore.showLoading(t('projectService.loadingProject'));
     try {
       const res = await fetch('/api/project/load', { credentials: 'include' });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -126,7 +127,7 @@ export const projectService = {
    */
   async saveProject(options = {}) {
     const { skipRegenerateActive = false, forceAll = false } = options;
-    appStore.showLoading('プロジェクトを保存中...');
+    appStore.showLoading(t('projectService.savingProject'));
     try {
       // 1. アクティブスキーマに変更がある場合のみ最新 DBML を AST から再生成して反映 (インポート時はスキップ可能)
       const activeSchemaName = appStore.state.activeSchema;
@@ -205,7 +206,7 @@ export const projectService = {
    * 新規プロジェクトを作成 (初期状態: スキーマ0個)
    */
   async createProject({ name = '', description = '' } = {}) {
-    appStore.showLoading('プロジェクトを作成中...');
+    appStore.showLoading(t('projectService.creatingProject'));
     try {
       const res = await fetch('/api/project/create', {
         method: 'POST',
@@ -239,7 +240,7 @@ export const projectService = {
    * 新規スキーマを作成して追加
    */
   async createSchema({ filename, title = '', databaseType = 'standard' }) {
-    appStore.showLoading('スキーマを作成中...');
+    appStore.showLoading(t('projectService.creatingSchema'));
     try {
       const res = await fetch('/api/project/schema', {
         method: 'POST',
@@ -302,11 +303,11 @@ export const projectService = {
    * @param {string} dbml - 新しい DBML テキスト
    */
   async saveSchemaDbml(filename, dbml) {
-    appStore.showLoading('スキーマを保存中...');
+    appStore.showLoading(t('projectService.savingSchema'));
     try {
       const entry = appStore.state.schemas.get(filename);
       if (!entry) {
-        throw new Error(`スキーマ「${filename}」が存在しません`);
+        throw new Error(t('projectService.errSchemaNotFound', { filename }));
       }
 
       // 1. DBML テキストを更新
@@ -321,8 +322,8 @@ export const projectService = {
 
       if (!parseRes.ok) {
         const errData = await parseRes.json().catch(() => ({}));
-        const diagMsg = errData.diags?.[0]?.message ? ` (行 ${errData.diags[0]?.location?.start?.line}: ${errData.diags[0]?.message})` : '';
-        const errMsg = errData.error ? `${errData.error}${diagMsg}` : `DBML構文解析エラー (HTTP ${parseRes.status})${diagMsg}`;
+        const diagMsg = errData.diags?.[0]?.message ? t('projectService.parseLineInfo', { line: errData.diags[0]?.location?.start?.line, message: errData.diags[0]?.message }) : '';
+        const errMsg = errData.error ? `${errData.error}${diagMsg}` : t('projectService.errDbmlParse', { status: parseRes.status, diagMsg });
         throw new Error(errMsg);
       }
 
@@ -409,10 +410,10 @@ export const projectService = {
    */
   async deleteSchema(filename) {
     if (!filename) {
-      throw new Error('削除対象のスキーマが指定されていません');
+      throw new Error(t('projectService.errNoDeleteSchema'));
     }
 
-    appStore.showLoading('スキーマを削除中...');
+    appStore.showLoading(t('projectService.deletingSchema'));
     try {
       const res = await fetch(`/api/project/schema/${filename}`, {
         method: 'DELETE',
@@ -459,8 +460,8 @@ export const projectService = {
    * 新規ERDを作成してプロジェクトに追加
    */
   async createErd({ name, description = '' }) {
-    if (!name) throw new Error('ER図名を入力してください');
-    appStore.showLoading('ER図を作成中...');
+    if (!name) throw new Error(t('projectService.errErdNameRequired'));
+    appStore.showLoading(t('projectService.creatingErd'));
     try {
       const res = await fetch('/api/project/erd', {
         method: 'POST',
@@ -505,8 +506,8 @@ export const projectService = {
    * ERDを削除
    */
   async deleteErd(erdId) {
-    if (!erdId) throw new Error('削除対象のER図IDが指定されていません');
-    appStore.showLoading('ER図を削除中...');
+    if (!erdId) throw new Error(t('projectService.errNoDeleteErd'));
+    appStore.showLoading(t('projectService.deletingErd'));
     try {
       const res = await fetch(`/api/project/erd/${erdId}`, {
         method: 'DELETE',

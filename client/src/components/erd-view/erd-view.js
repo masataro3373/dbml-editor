@@ -604,10 +604,11 @@ export class DbeErdView {
           const targetCard = targetRow.closest('.erd-table-card');
           const targetInstanceId = targetCard ? targetCard.getAttribute('data-instance-id') : null;
 
-          // 自己接続（同一インスタンスまたは同一テーブルかつ同一スキーマ）でなければリレーション作成
+          // 日本語コメント: 自己接続の場合、同一カラム自身への接続のみ防止し、異なるカラム間であれば許可する
           const isSameInstance = this.connectingSource.instanceId && targetInstanceId && this.connectingSource.instanceId === targetInstanceId;
           const isSameTable = targetTable === this.connectingSource.tableName && targetSchema === sourceSchema && !this.connectingSource.instanceId;
-          if (targetTable && !isSameInstance && !isSameTable) {
+          const isSameColumn = (isSameInstance || isSameTable) && targetField === this.connectingSource.fieldName;
+          if (targetTable && !isSameColumn) {
             this.createManualEdge(
               { instanceId: this.connectingSource.instanceId, tableName: this.connectingSource.tableName, fieldName: this.connectingSource.fieldName, schema: sourceSchema },
               { instanceId: targetInstanceId, tableName: targetTable, fieldName: targetField, schema: targetSchema }
@@ -1888,6 +1889,9 @@ export class DbeErdView {
         (appStore.state.refs || []).forEach(r => allRefs.push({ ref: r, schemaName: appStore.state.activeSchema || '' }));
       }
 
+      // 日本語コメント: 同一カードインスタンス内の自己参照ループ本数を管理し、複数ループ時に外側へずらす
+      const selfLoopCountMap = new Map();
+
       allRefs.forEach(({ ref, schemaName: rSchema }) => {
         const norm = this.normalizeRef(ref);
         if (!norm.fromTable || !norm.toTable) return;
@@ -1898,7 +1902,10 @@ export class DbeErdView {
 
         fromNodes.forEach(fNode => {
           toNodes.forEach(tNode => {
-            if (fNode.instanceId === tNode.instanceId) return;
+            const isSelfInstance = fNode.instanceId === tNode.instanceId;
+            // 日本語コメント: 同一テーブルがキャンバスに2枚以上配置されている場合は別インスタンス間のみ結び、同一カードへの重複ループは抑制する
+            if (isSelfInstance && (fromNodes.length > 1 || toNodes.length > 1)) return;
+
             const fCard = this.nodesLayer.querySelector(`.erd-table-card[data-instance-id="${fNode.instanceId}"]`);
             const tCard = this.nodesLayer.querySelector(`.erd-table-card[data-instance-id="${tNode.instanceId}"]`);
             if (!fCard || !tCard) return;
@@ -1914,36 +1921,57 @@ export class DbeErdView {
             const startOffsetY = this.getFieldPortOffset(fCard, norm.fromField);
             const endOffsetY = this.getFieldPortOffset(tCard, norm.toField);
 
-            // 左右位置関係に応じて接続ポートおよび内外方向を決定
             let startX, startY, endX, endY;
             let startIsRight = true;
             let endIsRight = false;
-            if (fromX + fromW <= toX) {
-              startX = fromX + fromW;
-              startIsRight = true;
-              endX = toX;
-              endIsRight = false;
-            } else if (toX + toW <= fromX) {
-              startX = fromX;
-              startIsRight = false;
-              endX = toX + toW;
-              endIsRight = true;
-            } else if (fromX < toX) {
-              startX = fromX;
-              startIsRight = false;
-              endX = toX + toW;
-              endIsRight = true;
-            } else {
-              startX = fromX + fromW;
-              startIsRight = true;
-              endX = toX;
-              endIsRight = false;
-            }
-            startY = fromY + startOffsetY;
-            endY = toY + endOffsetY;
+            let pathD = '';
 
-            const dx = Math.abs(endX - startX) * 0.55;
-            const pathD = `M ${startX} ${startY} C ${startX + (endX > startX ? dx : -dx)} ${startY}, ${endX - (endX > startX ? dx : -dx)} ${endY}, ${endX} ${endY}`;
+            if (isSelfInstance) {
+              // 日本語コメント: 自己参照FKはカード右端ポートから外側へU字型に張り出す3次ベジェ曲線で描画
+              const selfRefIdx = selfLoopCountMap.get(fNode.instanceId) || 0;
+              selfLoopCountMap.set(fNode.instanceId, selfRefIdx + 1);
+
+              startX = fromX + fromW;
+              endX = fromX + fromW;
+              startIsRight = true;
+              endIsRight = true;
+              startY = fromY + startOffsetY;
+              endY = toY + endOffsetY;
+
+              const loopOutX = 56 + selfRefIdx * 24;
+              const ctrlPadY = Math.abs(startY - endY) < 16 ? 22 : 0;
+              const c1y = startY <= endY ? startY - ctrlPadY : startY + ctrlPadY;
+              const c2y = startY <= endY ? endY + ctrlPadY : endY - ctrlPadY;
+              pathD = `M ${startX} ${startY} C ${startX + loopOutX} ${c1y}, ${endX + loopOutX} ${c2y}, ${endX} ${endY}`;
+            } else {
+              // 左右位置関係に応じて接続ポートおよび内外方向を決定
+              if (fromX + fromW <= toX) {
+                startX = fromX + fromW;
+                startIsRight = true;
+                endX = toX;
+                endIsRight = false;
+              } else if (toX + toW <= fromX) {
+                startX = fromX;
+                startIsRight = false;
+                endX = toX + toW;
+                endIsRight = true;
+              } else if (fromX < toX) {
+                startX = fromX;
+                startIsRight = false;
+                endX = toX + toW;
+                endIsRight = true;
+              } else {
+                startX = fromX + fromW;
+                startIsRight = true;
+                endX = toX;
+                endIsRight = false;
+              }
+              startY = fromY + startOffsetY;
+              endY = toY + endOffsetY;
+
+              const dx = Math.abs(endX - startX) * 0.55;
+              pathD = `M ${startX} ${startY} C ${startX + (endX > startX ? dx : -dx)} ${startY}, ${endX - (endX > startX ? dx : -dx)} ${endY}, ${endX} ${endY}`;
+            }
 
             // 日本語コメント: 選択中インスタンスに基づくハイライト・dimmed判定
             const hasSelected = !!this.selectedNodeInstanceId;
@@ -1987,8 +2015,10 @@ export class DbeErdView {
             const fromBadgeW = fromRelStr.length > 2 ? 36 : 20;
             const toBadgeW = toRelStr.length > 2 ? 36 : 20;
 
+            // 日本語コメント: 自己参照ループで始点・終点のY座標が近い場合はバッジ同士の重なりを防ぐため上下に微調整
+            const badgeOffsetY = (isSelfInstance && Math.abs(startY - endY) < 20) ? (startY <= endY ? -9 : 9) : 0;
             const fromBadgeX = startIsRight ? (startX + fromBadgeW / 2 + 5) : (startX - fromBadgeW / 2 - 5);
-            const fromBadgeY = startY;
+            const fromBadgeY = startY + badgeOffsetY;
             const badgeFromG = document.createElementNS('http://www.w3.org/2000/svg', 'g');
             badgeFromG.setAttribute('class', `erd-cardinality-badge ${isDimmedFk ? 'dimmed' : ''}`.trim());
             badgeFromG.setAttribute('transform', `translate(${fromBadgeX}, ${fromBadgeY})`);
@@ -2001,7 +2031,7 @@ export class DbeErdView {
             this.svgLayer.appendChild(badgeFromG);
 
             const toBadgeX = endIsRight ? (endX + toBadgeW / 2 + 5) : (endX - toBadgeW / 2 - 5);
-            const toBadgeY = endY;
+            const toBadgeY = endY - badgeOffsetY;
             const badgeToG = document.createElementNS('http://www.w3.org/2000/svg', 'g');
             badgeToG.setAttribute('class', `erd-cardinality-badge ${isDimmedFk ? 'dimmed' : ''}`.trim());
             badgeToG.setAttribute('transform', `translate(${toBadgeX}, ${toBadgeY})`);
@@ -2043,36 +2073,57 @@ export class DbeErdView {
         const startOffsetY = this.getFieldPortOffset(fromCard, edge.from?.field);
         const endOffsetY = this.getFieldPortOffset(toCard, edge.to?.field);
 
-        // 左右位置関係に応じて接続ポートおよび内外方向を決定
+        const isSelfInstance = fromId === toId;
         let startX, startY, endX, endY;
         let startIsRight = true;
         let endIsRight = false;
-        if (fromX + fromW <= toX) {
-          startX = fromX + fromW;
-          startIsRight = true;
-          endX = toX;
-          endIsRight = false;
-        } else if (toX + toW <= fromX) {
-          startX = fromX;
-          startIsRight = false;
-          endX = toX + toW;
-          endIsRight = true;
-        } else if (fromX < toX) {
-          startX = fromX;
-          startIsRight = false;
-          endX = toX + toW;
-          endIsRight = true;
-        } else {
-          startX = fromX + fromW;
-          startIsRight = true;
-          endX = toX;
-          endIsRight = false;
-        }
-        startY = fromY + startOffsetY;
-        endY = toY + endOffsetY;
+        let pathD = '';
+        let selfLoopOutX = 0;
 
-        const dx = Math.max(Math.abs(endX - startX) * 0.5, 40);
-        const pathD = `M ${startX} ${startY} C ${startX + (endX > startX ? dx : -dx)} ${startY}, ${endX - (endX > startX ? dx : -dx)} ${endY}, ${endX} ${endY}`;
+        if (isSelfInstance) {
+          // 日本語コメント: 手動エッジの自己参照ループ（既存の自己参照本数に応じて外側へずらす）
+          const existingLoops = this.svgLayer.querySelectorAll(`path[data-from-instance-id="${fromId}"][data-to-instance-id="${fromId}"]`).length;
+          selfLoopOutX = 64 + existingLoops * 28;
+          startX = fromX + fromW;
+          endX = fromX + fromW;
+          startIsRight = true;
+          endIsRight = true;
+          startY = fromY + startOffsetY;
+          endY = toY + endOffsetY;
+
+          const ctrlPadY = Math.abs(startY - endY) < 16 ? 24 : 0;
+          const c1y = startY <= endY ? startY - ctrlPadY : startY + ctrlPadY;
+          const c2y = startY <= endY ? endY + ctrlPadY : endY - ctrlPadY;
+          pathD = `M ${startX} ${startY} C ${startX + selfLoopOutX} ${c1y}, ${endX + selfLoopOutX} ${c2y}, ${endX} ${endY}`;
+        } else {
+          // 左右位置関係に応じて接続ポートおよび内外方向を決定
+          if (fromX + fromW <= toX) {
+            startX = fromX + fromW;
+            startIsRight = true;
+            endX = toX;
+            endIsRight = false;
+          } else if (toX + toW <= fromX) {
+            startX = fromX;
+            startIsRight = false;
+            endX = toX + toW;
+            endIsRight = true;
+          } else if (fromX < toX) {
+            startX = fromX;
+            startIsRight = false;
+            endX = toX + toW;
+            endIsRight = true;
+          } else {
+            startX = fromX + fromW;
+            startIsRight = true;
+            endX = toX;
+            endIsRight = false;
+          }
+          startY = fromY + startOffsetY;
+          endY = toY + endOffsetY;
+
+          const dx = Math.max(Math.abs(endX - startX) * 0.5, 40);
+          pathD = `M ${startX} ${startY} C ${startX + (endX > startX ? dx : -dx)} ${startY}, ${endX - (endX > startX ? dx : -dx)} ${endY}, ${endX} ${endY}`;
+        }
 
         // 日本語コメント: 選択中インスタンスに基づくハイライト・dimmed判定
         const hasSelected = !!this.selectedNodeInstanceId;
@@ -2150,8 +2201,10 @@ export class DbeErdView {
           cardinalityText = '0..1:1';
         }
 
-        // 中央の多重度バッジ描画（カーディナリティ + ラベル表示）
-        const midX = Math.round((startX + endX) / 2);
+        // 中央の多重度バッジ描画（自己参照ループ時はループ頂点へ配置）
+        const midX = isSelfInstance
+          ? Math.round(startX + selfLoopOutX * 0.78)
+          : Math.round((startX + endX) / 2);
         const midY = Math.round((startY + endY) / 2);
 
         const badgeText = (edge.label && edge.label.trim())
@@ -2711,22 +2764,36 @@ export class DbeErdView {
       ? appStore.state.config.maxFoldColumnCount
       : 10;
 
-    this.layoutData.nodes.forEach(n => {
-      const card = this.getTableCardElement(n.schema, n.table_name, n.instanceId);
-      const def = this.getTableDef(n.schema, n.table_name);
+    // 日本語コメント: 自己参照ループ描画を持つノードの右側余白を確保するため、svgLayer上の自己参照パス本数を集計
+    const selfLoopCountByInstance = new Map();
+    if (this.showFKs && this.svgLayer) {
+      this.svgLayer.querySelectorAll('path[data-from-instance-id][data-to-instance-id]').forEach(p => {
+        const fId = p.getAttribute('data-from-instance-id');
+        const tId = p.getAttribute('data-to-instance-id');
+        if (fId && fId === tId) {
+          selfLoopCountByInstance.set(fId, (selfLoopCountByInstance.get(fId) || 0) + 1);
+        }
+      });
+    }
+
+    this.layoutData.nodes.forEach(node => {
+      const card = this.getTableCardElement(node.schema, node.table_name, node.instanceId);
+      const def = this.getTableDef(node.schema, node.table_name);
       // 日本語コメント: 削除済みまたはスキーマ不一致で描画されないノードはBBox計算から除外する
       if (!def) return;
       const table = def?.table;
       const fieldCount = (table?.fields || []).length;
       const canFold = fieldCount > maxFoldCol;
-      const visibleCount = (n.folded && canFold) ? maxFoldCol : fieldCount;
+      const visibleCount = (node.folded && canFold) ? maxFoldCol : fieldCount;
       const cardWidth = card ? (card.offsetWidth || defaultCardWidth) : defaultCardWidth;
-      const cardHeight = card ? (card.offsetHeight || (38 + visibleCount * 28 + (n.folded && canFold ? 30 : 12))) : (38 + visibleCount * 28 + (n.folded && canFold ? 30 : 12));
+      const cardHeight = card ? (card.offsetHeight || (38 + visibleCount * 28 + (node.folded && canFold ? 30 : 12))) : (38 + visibleCount * 28 + (node.folded && canFold ? 30 : 12));
+      const loopCount = selfLoopCountByInstance.get(node.instanceId) || 0;
+      const loopExtraRight = loopCount > 0 ? (90 + (loopCount - 1) * 28) : 0;
 
-      if (n.x < minX) minX = n.x;
-      if (n.y < minY) minY = n.y;
-      if (n.x + cardWidth > maxX) maxX = n.x + cardWidth;
-      if (n.y + cardHeight > maxY) maxY = n.y + cardHeight;
+      if (node.x < minX) minX = node.x;
+      if (node.y < minY) minY = node.y;
+      if (node.x + cardWidth + loopExtraRight > maxX) maxX = node.x + cardWidth + loopExtraRight;
+      if (node.y + cardHeight > maxY) maxY = node.y + cardHeight;
     });
 
     // スキーマノートのBBox計算

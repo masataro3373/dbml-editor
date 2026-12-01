@@ -7,6 +7,7 @@
  * に対応したAST解析を行い、ビジュアライザー用データモデルへ変換します。
  */
 import * as nodeSqlParserModule from 'node-sql-parser';
+import { t } from './i18n.js';
 
 // Vite / CommonJS インターロップの安全な初期化
 const ParserClass = nodeSqlParserModule.Parser || nodeSqlParserModule.default?.Parser || nodeSqlParserModule.default;
@@ -559,7 +560,7 @@ function parseSelectAst(selectAst, context, scopePrefix = 'main', outerTablesMap
             rightTableAlias: subAlias,
             rightColumn: '',
             joinType: 'SUBQUERY_SOURCE',
-            condition: 'データ抽出・集計',
+            condition: t('queryVis.condDataExtract'),
             isPipeline: true
           });
         });
@@ -646,7 +647,7 @@ function parseSelectAst(selectAst, context, scopePrefix = 'main', outerTablesMap
             rightTableAlias: alias,
             rightColumn: '',
             joinType: 'CTE_PIPELINE',
-            condition: '共通テーブル式 (CTE) 参照',
+            condition: t('queryVis.condCteRef'),
             isPipeline: true
           });
         }
@@ -795,7 +796,7 @@ function parseSelectAst(selectAst, context, scopePrefix = 'main', outerTablesMap
           rightTableAlias: childAnchor.alias,
           rightColumn: '',
           joinType: `SUBQUERY (${sq.contextLabel || 'REF'})`,
-          condition: `${sq.contextLabel || 'SUBQUERY'} 参照`,
+          condition: t('queryVis.condSubqueryRef', { ctx: sq.contextLabel || 'SUBQUERY' }),
           isSubqueryRef: true
         });
       }
@@ -913,7 +914,7 @@ export function parseSqlQuery(sqlString, options = {}) {
     const queryAst = Array.isArray(ast) ? ast[0] : ast;
 
     if (!queryAst || queryAst.type !== 'select') {
-      result.error = 'SELECT文以外のクエリ、または構文解析できない形式です。';
+      result.error = t('queryVis.errNotSelect');
       return result;
     }
 
@@ -972,7 +973,7 @@ export function parseSqlQuery(sqlString, options = {}) {
               rightTableAlias: cteName,
               rightColumn: '',
               joinType: 'CTE_SOURCE',
-              condition: 'WITH句へのデータ集約',
+              condition: t('queryVis.condWithAggregate'),
               isPipeline: true
             });
           });
@@ -1006,7 +1007,7 @@ export function parseSqlQuery(sqlString, options = {}) {
     }
 
   } catch (err) {
-    result.error = `構文解析エラー: ${err.message}`;
+    result.error = t('queryVis.errParse', { message: err.message });
     // エラー停止を防ぐため正規表現フォールバックで基本テーブルとJOINを救出
     fallbackRegexParse(sqlString, result, schemaData);
   }

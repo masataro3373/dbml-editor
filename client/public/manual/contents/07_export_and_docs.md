@@ -23,6 +23,8 @@
 
 「SQL (DDL)」タブでは、スキーマの DBMS 方言（または任意に選択した方言プラグイン）に基づいた高精度な DDL を生成・プレビュー・ダウンロードできます。
 
+![SQL (DDL) エクスポート設定画面](../images/07_export_modal.png)
+
 - **対象スキーマ & DBMS 方言**:
   出力対象のスキーマと DDL 方言（Oracle、PostgreSQL、MySQL、SQL Server、Cloud Spanner、Snowflake、BigQuery、Redshift、Databricks 等）を選択します。
 - **DDL 生成オプション**:
@@ -41,6 +43,8 @@
 ## 4. HTML 仕様書出力（2つのレイアウト形式 & 日英リアルタイム切替）
 
 「HTML 仕様書」タブでは、外部ライブラリやインターネット接続を一切必要としない **単一 `.html` ファイル完結型の Web 仕様書** を出力できます。
+
+![HTML仕様書（検索強化版・カラムグリッド形式）](../images/07_html_doc_grid.png)
 
 ### 2種類の出力フォーマット
 用途に合わせて以下の 2 形式から選択して出力できます。

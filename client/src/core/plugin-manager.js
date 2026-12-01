@@ -121,13 +121,13 @@ export class PluginManager {
           logger.info('PluginManager', `プラグイン '${p.id}' (v${p.version}) を有効化しました`);
         } else {
           pluginState.status = 'error';
-          pluginState.errorReason = 'デフォルトエクスポートに activate(context) メソッドが存在しません';
+          pluginState.errorReason = t('pluginManager.errNoActivate');
           hasUnhealthy = true;
           logger.error('PluginManager', `プラグイン '${p.id}' に activate() がありません`);
         }
       } catch (err) {
         pluginState.status = 'error';
-        pluginState.errorReason = `ロード・初期化例外: ${err.message}`;
+        pluginState.errorReason = t('pluginManager.errLoadException', { message: err.message });
         hasUnhealthy = true;
         logger.error('PluginManager', `プラグイン '${p.id}' のロードに失敗しました: ${err.message}`, err);
       }

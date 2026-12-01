@@ -137,13 +137,15 @@ export class MetadataManager {
    * @returns {Array<Object>}
    */
   getProjectAttributes(dialectId = 'standard') {
-    return this._projectAttributes.filter((attr) => {
-      if (attr.scope === 'global') return true;
-      if (attr.scope === 'dialect') {
-        return isDialectMatch(attr.targetDialect, dialectId);
-      }
-      return false;
-    });
+    return this._projectAttributes
+      .filter((attr) => {
+        if (attr.scope === 'global') return true;
+        if (attr.scope === 'dialect') {
+          return isDialectMatch(attr.targetDialect, dialectId);
+        }
+        return false;
+      })
+      .map((attr) => (Array.isArray(attr.options) ? { ...attr, options: this.resolveOptions(attr) } : attr));
   }
 
   /**
@@ -152,13 +154,15 @@ export class MetadataManager {
    * @returns {Array<Object>}
    */
   getTableAttributes(dialectId = 'standard') {
-    return this._tableAttributes.filter((attr) => {
-      if (attr.scope === 'global') return true;
-      if (attr.scope === 'dialect') {
-        return isDialectMatch(attr.targetDialect, dialectId);
-      }
-      return false;
-    });
+    return this._tableAttributes
+      .filter((attr) => {
+        if (attr.scope === 'global') return true;
+        if (attr.scope === 'dialect') {
+          return isDialectMatch(attr.targetDialect, dialectId);
+        }
+        return false;
+      })
+      .map((attr) => (Array.isArray(attr.options) ? { ...attr, options: this.resolveOptions(attr) } : attr));
   }
 
   /**
@@ -167,12 +171,42 @@ export class MetadataManager {
    * @returns {Array<Object>}
    */
   getColumnAttributes(dialectId = 'standard') {
-    return this._columnAttributes.filter((attr) => {
-      if (attr.scope === 'global') return true;
-      if (attr.scope === 'dialect') {
-        return isDialectMatch(attr.targetDialect, dialectId);
+    return this._columnAttributes
+      .filter((attr) => {
+        if (attr.scope === 'global') return true;
+        if (attr.scope === 'dialect') {
+          return isDialectMatch(attr.targetDialect, dialectId);
+        }
+        return false;
+      })
+      .map((attr) => (Array.isArray(attr.options) ? { ...attr, options: this.resolveOptions(attr) } : attr));
+  }
+
+  /**
+   * select / multiselect 属性の options 配列内のラベルを翻訳解決
+   * @param {Object} attr - 属性定義オブジェクト
+   * @returns {Array<Object|string>|undefined} ラベル補完済み options 配列
+   */
+  resolveOptions(attr) {
+    if (!attr || !Array.isArray(attr.options)) return attr?.options;
+    return attr.options.map((opt) => {
+      if (typeof opt === 'string') return opt;
+      if (!opt || typeof opt !== 'object') return opt;
+      if (opt.labelKey) {
+        const fullKey = opt.labelKey.startsWith('plugins.')
+          ? opt.labelKey
+          : `plugins.${attr.pluginId}.${opt.labelKey}`;
+        const translated = t(fullKey);
+        if (translated && translated !== fullKey) {
+          return { ...opt, label: translated };
+        }
+        const fallbackTranslated = t(opt.labelKey);
+        if (fallbackTranslated && fallbackTranslated !== opt.labelKey) {
+          return { ...opt, label: fallbackTranslated };
+        }
       }
-      return false;
+      if (opt.label) return { ...opt };
+      return { ...opt, label: opt.value !== undefined ? String(opt.value) : '' };
     });
   }
 
@@ -183,16 +217,17 @@ export class MetadataManager {
    */
   resolveLabel(attr) {
     if (!attr) return '';
-    if (attr.label) return attr.label;
     if (attr.labelKey) {
       // プラグイン名前空間を補完
       const fullKey = attr.labelKey.startsWith('plugins.')
         ? attr.labelKey
         : `plugins.${attr.pluginId}.${attr.labelKey}`;
       const translated = t(fullKey);
-      if (translated !== fullKey) return translated;
-      return t(attr.labelKey);
+      if (translated && translated !== fullKey) return translated;
+      const fallbackTranslated = t(attr.labelKey);
+      if (fallbackTranslated && fallbackTranslated !== attr.labelKey) return fallbackTranslated;
     }
+    if (attr.label) return attr.label;
     return attr.key || '';
   }
 

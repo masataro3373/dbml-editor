@@ -41,6 +41,12 @@
 
     text = escapeHtml(text);
 
+    // 画像 ![alt](url)
+    text = text.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (_, alt, url) => {
+      const safeUrl = escapeHtml(sanitizeUrl(url));
+      return '<img src="' + safeUrl + '" alt="' + alt + '" loading="lazy" />';
+    });
+
     // リンク [label](url)
     text = text.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, label, url) => {
       const safeUrl = escapeHtml(sanitizeUrl(url));

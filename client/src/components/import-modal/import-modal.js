@@ -11,6 +11,7 @@ import { pluginManager } from '../../core/plugin-manager.js';
 import { readZipBlob } from '../../core/zip-utils.js';
 import { generateShortId } from '../../core/id-generator.js';
 import { escapeHtml } from '../../core/html-utils.js';
+import { decodeTextBuffer, formatEncodingDisplayName } from '../../core/text-encoding-utils.js';
 import './import-modal.css';
 
 /**
@@ -979,8 +980,11 @@ export class DbeImportModal {
           this.selectedFile = null;
           this.fileContent = '';
           this.fileBuffer = null;
+          this.rawTextBuffer = null;
           fileInput.value = '';
           fileInfo.style.display = 'none';
+          const encBox = fileInfo.querySelector('.dbe-import-encoding-box');
+          if (encBox) encBox.remove();
         });
       }
     };
@@ -1088,16 +1092,27 @@ export class DbeImportModal {
       return;
     }
 
+    const resolveOptionText = (key, fallback) => {
+      if (key) {
+        const translated = t(key);
+        if (translated && translated !== key) return translated;
+      }
+      return fallback || '';
+    };
+
     container.innerHTML = options.map(opt => {
       if (opt.type === 'select') {
-        const optHtml = (opt.options || []).map(o =>
-          `<option value="${escapeHtml(o.value)}" ${o.value === opt.default ? 'selected' : ''}>${escapeHtml(o.label)}</option>`
-        ).join('');
+        const optHtml = (opt.options || []).map(o => {
+          const optionLabel = resolveOptionText(o.labelKey, o.label);
+          return `<option value="${escapeHtml(o.value)}" ${o.value === opt.default ? 'selected' : ''}>${escapeHtml(optionLabel)}</option>`;
+        }).join('');
+        const labelText = resolveOptionText(opt.labelKey, opt.label);
+        const descText = resolveOptionText(opt.descriptionKey, opt.description);
         return `
           <div class="dbe-import-form-group" style="margin-top: 10px;">
-            <label for="import-opt-${escapeHtml(opt.key)}">${escapeHtml(opt.label)}</label>
+            <label for="import-opt-${escapeHtml(opt.key)}">${escapeHtml(labelText)}</label>
             <select class="dbe-import-select" id="import-opt-${escapeHtml(opt.key)}">${optHtml}</select>
-            ${opt.description ? `<div style="font-size: 0.75rem; color: var(--text-muted); margin-top: 2px;">${escapeHtml(opt.description)}</div>` : ''}
+            ${descText ? `<div style="font-size: 0.75rem; color: var(--text-muted); margin-top: 2px;">${escapeHtml(descText)}</div>` : ''}
           </div>
         `;
       }
@@ -1130,12 +1145,17 @@ export class DbeImportModal {
     this.selectedFile = null;
     this.fileContent = '';
     this.fileBuffer = null;
+    this.rawTextBuffer = null;
 
     const inputs = this.element.querySelectorAll('.dbe-import-file-input');
     inputs.forEach(i => i.value = '');
 
     const infos = this.element.querySelectorAll('.dbe-import-file-info');
-    infos.forEach(i => i.style.display = 'none');
+    infos.forEach(i => {
+      i.style.display = 'none';
+      const encBox = i.querySelector('.dbe-import-encoding-box');
+      if (encBox) encBox.remove();
+    });
 
     const sqlSchemaInput = this.element.querySelector('#sqlSchemaName');
     if (sqlSchemaInput) sqlSchemaInput.value = '';
@@ -1150,6 +1170,52 @@ export class DbeImportModal {
     if (mergeColsCheck) mergeColsCheck.checked = false;
   }
 
+  /**
+   * 日本語コメント: テキストバッファを指定エンコーディング（または自動判定）でデコードし、UI表示を更新
+   */
+  applyTextEncoding(fileInfoEl, file, forcedEncoding = 'auto') {
+    if (!this.rawTextBuffer) return;
+    const decoded = decodeTextBuffer(this.rawTextBuffer, forcedEncoding);
+    this.fileContent = decoded.text;
+    const dispEnc = formatEncodingDisplayName(decoded.encoding);
+
+    if (fileInfoEl) {
+      let encBox = fileInfoEl.querySelector('.dbe-import-encoding-box');
+      if (!encBox) {
+        encBox = document.createElement('div');
+        encBox.className = 'dbe-import-encoding-box';
+        encBox.style.cssText = 'display:inline-flex; align-items:center; gap:6px; margin-left:auto; margin-right:8px; font-size:0.75rem;';
+        const clearBtn = fileInfoEl.querySelector('.dbe-import-file-clear');
+        if (clearBtn) {
+          fileInfoEl.insertBefore(encBox, clearBtn);
+        } else {
+          fileInfoEl.appendChild(encBox);
+        }
+      }
+
+      const badgeText = decoded.encoding === 'utf-8'
+        ? `[${dispEnc}]`
+        : `[${t('importModal.encodingConverted', { enc: dispEnc })}]`;
+      const badgeColor = decoded.encoding === 'utf-8' ? 'var(--text-muted, #64748b)' : 'var(--primary, #3b82f6)';
+
+      encBox.innerHTML = `
+        <span class="dbe-import-encoding-badge" style="font-weight:600; color:${badgeColor};">${escapeHtml(badgeText)}</span>
+        <select class="dbe-import-encoding-select" title="${escapeHtml(t('importModal.encodingLabel'))}" style="font-size:0.75rem; padding:2px 6px; border-radius:4px; border:1px solid var(--border-color, #cbd5e1); background:var(--bg-primary, #fff); color:var(--text-primary, #1e293b);">
+          <option value="auto" ${forcedEncoding === 'auto' ? 'selected' : ''}>${escapeHtml(t('importModal.encodingAuto'))}</option>
+          <option value="utf-8" ${forcedEncoding === 'utf-8' ? 'selected' : ''}>UTF-8</option>
+          <option value="shift_jis" ${forcedEncoding === 'shift_jis' ? 'selected' : ''}>Shift_JIS</option>
+          <option value="euc-jp" ${forcedEncoding === 'euc-jp' ? 'selected' : ''}>EUC-JP</option>
+        </select>
+      `;
+
+      const selectEl = encBox.querySelector('.dbe-import-encoding-select');
+      selectEl?.addEventListener('change', (ev) => {
+        ev.stopPropagation();
+        this.applyTextEncoding(fileInfoEl, file, ev.target.value);
+      });
+    }
+  }
+
   handleFileSelected(file, fileInfoEl) {
     this.selectedFile = file;
     const reader = new FileReader();
@@ -1160,10 +1226,15 @@ export class DbeImportModal {
     reader.onload = (e) => {
       if (isBinary) {
         this.fileBuffer = e.target.result;
+        this.rawTextBuffer = null;
         this.fileContent = '';
+        const encBox = fileInfoEl?.querySelector('.dbe-import-encoding-box');
+        if (encBox) encBox.remove();
       } else {
-        this.fileContent = e.target.result;
+        // 日本語コメント: テキスト系ファイルも ArrayBuffer で読み込み、文字コード自動判定・UTF-8変換を行う
+        this.rawTextBuffer = e.target.result;
         this.fileBuffer = null;
+        this.applyTextEncoding(fileInfoEl, file, 'auto');
       }
 
       if (fileInfoEl) {
@@ -1182,11 +1253,8 @@ export class DbeImportModal {
       }
     };
 
-    if (isBinary) {
-      reader.readAsArrayBuffer(file);
-    } else {
-      reader.readAsText(file);
-    }
+    // 日本語コメント: テキスト/バイナリ問わず ArrayBuffer で読み込み、文字コード自動認識に対応
+    reader.readAsArrayBuffer(file);
   }
 
   async handleImportSubmit() {

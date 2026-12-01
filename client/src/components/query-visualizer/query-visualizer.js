@@ -1106,7 +1106,7 @@ export class DbeQueryVisualizer {
     if (fieldCount === 0) {
       return `
         <div style="padding: 12px; color: var(--text-secondary); font-size: 0.74rem; text-align: center;">
-          カラム情報なし
+          ${t('queryVis.noColumnInfo')}
         </div>
       `;
     }

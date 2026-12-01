@@ -2,6 +2,8 @@
 // 外部ライブラリ（JSZip, AdmZip等）への依存ゼロで、ブラウザ標準の JavaScript のみで
 // ZIP アーカイブバイナリ (PK0304) を生成し、一括ダウンロードを実現します。
 
+import { t } from './i18n.js';
+
 /**
  * CRC32 計算テーブル
  */
@@ -196,7 +198,7 @@ async function decompressDeflate(compressedBytes) {
     const zlib = await import('node:zlib');
     return new Uint8Array(zlib.inflateRawSync(compressedBytes));
   } catch (e) {
-    throw new Error('DEFLATE 解凍エンジンを利用できません: ' + e.message);
+    throw new Error(t('zipUtils.errNoDeflate', { message: e.message }));
   }
 }
 
@@ -215,7 +217,7 @@ export async function readZipBlob(zipData) {
   } else if (zipData && zipData.buffer instanceof ArrayBuffer) {
     arrayBuffer = zipData.buffer.slice(zipData.byteOffset, zipData.byteOffset + zipData.byteLength);
   } else {
-    throw new Error('無効なZIPデータです');
+    throw new Error(t('zipUtils.errInvalidZip'));
   }
 
   const bytes = new Uint8Array(arrayBuffer);
@@ -258,7 +260,7 @@ export async function readZipBlob(zipData) {
         // DEFLATE (圧縮)
         decompressedBytes = await decompressDeflate(fileDataBytes);
       } else {
-        throw new Error(`未対応のZIP圧縮方式です: method=${method}`);
+        throw new Error(t('zipUtils.errUnsupportedMethod', { method }));
       }
 
       const content = textDecoder.decode(decompressedBytes);
