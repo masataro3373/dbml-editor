@@ -12,6 +12,7 @@ import { generateDbml } from '../../core/dbml-generator.js';
 import { generateStandardMigrationSql } from '../../core/migration-sql-generator.js';
 import { attachTextareaSearchController, attachTextareaLineNumbers } from '../../core/text-search-helper.js';
 import { bindSearchClear } from '../../core/search-clear.js';
+import { decodeTextBuffer } from '../../core/text-encoding-utils.js';
 import './migration-view.css';
 
 /**
@@ -321,7 +322,9 @@ export class DbeMigrationView {
     fileInput?.addEventListener('change', async (e) => {
       const file = e.target.files?.[0];
       if (!file) return;
-      const text = await file.text();
+      // 日本語コメント: Shift_JIS / EUC-JP 等を自動認識して UTF-8 文字列へデコード
+      const buffer = await file.arrayBuffer();
+      const { text } = decodeTextBuffer(buffer, 'auto');
       if (oldTextarea) oldTextarea.value = text;
       this.oldLineCtrl?.refresh();
       this.oldSearchCtrl?.refresh(false);
@@ -575,6 +578,7 @@ export class DbeMigrationView {
       if (lower.includes('oracle')) targetId = 'oracle';
       else if (lower.includes('postgres')) targetId = 'postgresql';
       else if (lower.includes('mysql') || lower.includes('mariadb')) targetId = 'mysql';
+      else if (lower.includes('sqlite')) targetId = 'sqlite';
       else if (lower.includes('standard') || lower.includes('ansi') || lower.includes('dbml')) targetId = 'standard';
     }
 
@@ -1329,11 +1333,73 @@ export class DbeMigrationView {
         if (astField.note) {
           col.note = astField.note;
         }
+        // 日本語コメント: 正規ASTの increment / pk 属性を補完し、全方言のマイグレーションで AUTOINCREMENT/SERIAL/IDENTITY を維持
+        if (astField.increment !== undefined) {
+          col.increment = Boolean(astField.increment);
+        }
+        if (astField.pk !== undefined) {
+          col.pk = Boolean(astField.pk);
+        }
         // 日本語コメント: 正規ASTのデフォルト値 (dbdefault) を補完し、プラグイン側で DEFAULT 句を生成できるようにする
         if (astField.dbdefault !== undefined && astField.dbdefault !== null && astField.dbdefault !== '') {
           col.dbdefault = astField.dbdefault;
         }
         col.custom = { ...(col.custom || {}), ...(astField.custom || {}) };
+      }
+
+      // 3. 正規AST (newSchemaModel.refs) から不足している外部キー (FK) を alignedFks へ補完
+      if (Array.isArray(newSchemaModel.refs) && newSchemaModel.refs.length > 0) {
+        if (!Array.isArray(tableDiff.alignedFks)) {
+          tableDiff.alignedFks = [];
+        }
+        const existingFks = tableDiff.alignedFks;
+        for (const ref of newSchemaModel.refs) {
+          if (!ref?.endpoints || ref.endpoints.length !== 2) continue;
+          const [ep1, ep2] = ref.endpoints;
+          let childEp = ep1;
+          let parentEp = ep2;
+          if (ep2.relation === '*' || ep1.relation === '1') {
+            childEp = ep2;
+            parentEp = ep1;
+          }
+          const childTblClean = String(childEp.tableName || '').replace(/["`]/g, '').trim().toLowerCase();
+          if (childTblClean !== cleanTblName) continue;
+
+          const fromCols = (childEp.fieldNames || []).map(f => String(f).replace(/["`]/g, '').trim()).filter(Boolean);
+          const toTable = String(parentEp.tableName || '').replace(/["`]/g, '').trim();
+          const toCols = (parentEp.fieldNames || []).map(f => String(f).replace(/["`]/g, '').trim()).filter(Boolean);
+          if (fromCols.length === 0 || !toTable) continue;
+
+          const fkName = ref.name ? String(ref.name).replace(/["`]/g, '').trim() : '';
+          const alreadyExists = existingFks.some(pair => {
+            const targetFk = pair.newFk || pair.oldFk;
+            if (!targetFk) return false;
+            if (fkName && targetFk.name && String(targetFk.name).replace(/["`]/g, '').trim().toLowerCase() === fkName.toLowerCase()) {
+              return true;
+            }
+            return String(targetFk.toTable || '').toLowerCase() === toTable.toLowerCase()
+              && JSON.stringify((targetFk.fromCols || []).map(c => String(c).toLowerCase())) === JSON.stringify(fromCols.map(c => c.toLowerCase()));
+          });
+          if (alreadyExists) continue;
+
+          const newFkObj = {
+            name: fkName || `FK_${newTable.name}_${fromCols.join('_')}`,
+            fromTable: newTable.name,
+            fromCols,
+            toTable,
+            toCols: toCols.length > 0 ? toCols : fromCols,
+            op: '>',
+            onDelete: ref.onDelete || null,
+            onUpdate: ref.onUpdate || null,
+          };
+          existingFks.push({
+            status: tableDiff.oldTable ? 'UNCHANGED' : 'ADDED',
+            oldFk: null,
+            newFk: newFkObj,
+            name: newFkObj.name,
+            relation: `${newFkObj.fromTable}(${fromCols.join(', ')}) > ${toTable}(${newFkObj.toCols.join(', ')})`,
+          });
+        }
       }
     }
   }

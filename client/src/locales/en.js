@@ -33,7 +33,7 @@ export default {
     user_lang: 'Display Language',
     user_theme: 'Theme',
     about_title: 'About DBML Editor',
-    about_version: 'Version: 2.0.0',
+    about_version: 'Version: 2.1.0',
     about_desc: 'DBML modeling tool supporting multi-schema, DBMS dialects, and cross-schema ER diagrams.',
     about_close: 'Close',
     feature_coming_soon: 'The "{feature}" feature is currently under development.',
@@ -738,7 +738,11 @@ export default {
     errImportFailed: "Import failed: {message}",
     // 日本語コメント: プロジェクト未作成時の案内バナーおよびガードエラー文言 (英語)
     warnNoProjectBanner: '⚠️ No project has been created yet. To import SQL, Excel, Schema, or ER diagrams, please create a project first via "File → New Project". (You can still restore a project from the "Project" tab.)',
-    errNoProject: 'No project has been created yet.\nPlease create a project first via "File → New Project", or restore one from the "Project" tab.'
+    errNoProject: 'No project has been created yet.\nPlease create a project first via "File → New Project", or restore one from the "Project" tab.',
+    // 日本語コメント: 文字コード自動認識UI用文言 (英語)
+    encodingAuto: 'Auto',
+    encodingLabel: 'Encoding:',
+    encodingConverted: '{enc} ➔ UTF-8',
   },
   settingsModal: {
     title: "Preferences",
@@ -994,6 +998,13 @@ export default {
     iconJoinTip: "JOIN condition",
     iconWhereTip: "WHERE filter",
     exportPngWarning: "[Warning: Large Image Export]\nThe current visualization is very large (approx. {width}px × {height}px), which requires heavy processing for PNG export.\n\nDo you want to proceed with PNG export in safe/lightweight mode (1x scale)?\n(Click Cancel to abort)\n* \"Export SVG\" is recommended for smaller file size and sharper quality.",
+    noColumnInfo: 'No column information',
+    condDataExtract: 'Data extraction & aggregation',
+    condCteRef: 'CTE reference',
+    condSubqueryRef: '{ctx} reference',
+    condWithAggregate: 'Aggregate into WITH clause',
+    errNotSelect: 'Only SELECT queries or supported SQL syntax can be visualized.',
+    errParse: 'Syntax parse error: {message}',
   },
   metadata: {
     logicalName: {
@@ -1160,5 +1171,30 @@ export default {
     purple: 'Purple',
     cyan: 'Cyan',
     pink: 'Pink',
+  },
+  projectService: {
+    loadingProject: 'Loading project...',
+    savingProject: 'Saving project...',
+    creatingProject: 'Creating project...',
+    creatingSchema: 'Creating schema...',
+    savingSchema: 'Saving schema...',
+    errSchemaNotFound: 'Schema "{filename}" does not exist',
+    parseLineInfo: ' (Line {line}: {message})',
+    errDbmlParse: 'DBML syntax parse error (HTTP {status}){diagMsg}',
+    errNoDeleteSchema: 'Target schema to delete is not specified',
+    deletingSchema: 'Deleting schema...',
+    errErdNameRequired: 'Please enter an ER diagram name',
+    creatingErd: 'Creating ER diagram...',
+    errNoDeleteErd: 'Target ER diagram ID to delete is not specified',
+    deletingErd: 'Deleting ER diagram...',
+  },
+  pluginManager: {
+    errNoActivate: 'Default export does not have an activate(context) method',
+    errLoadException: 'Load/initialization error: {message}',
+  },
+  zipUtils: {
+    errNoDeflate: 'DEFLATE decompression engine is not available: {message}',
+    errInvalidZip: 'Invalid ZIP data',
+    errUnsupportedMethod: 'Unsupported ZIP compression method: method={method}',
   },
 };

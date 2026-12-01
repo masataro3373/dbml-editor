@@ -32,7 +32,7 @@ export default {
     user_lang: '表示言語',
     user_theme: 'テーマ',
     about_title: 'DBML Editor について',
-    about_version: 'バージョン: 2.0.0',
+    about_version: 'バージョン: 2.1.0',
     about_desc: '複数スキーマ、DBMS方言連動、クロススキーマERDに対応したDBMLモデリングツールです。',
     about_close: '閉じる',
     feature_coming_soon: '「{feature}」機能は現在準備中です。',
@@ -737,7 +737,11 @@ export default {
     errImportFailed: "インポート失敗: {message}",
     // 日本語コメント: プロジェクト未作成時の案内バナーおよびガードエラー文言
     warnNoProjectBanner: '⚠️ プロジェクトがまだ作成されていません。SQL / Excel / スキーマ / ER図をインポートするには、先に「ファイル → 新規プロジェクト」からプロジェクトを作成してください。（「プロジェクト」タブからの ZIP / JSON 復元はそのまま実行できます。）',
-    errNoProject: 'プロジェクトがまだ作成されていません。\n先に「ファイル → 新規プロジェクト」からプロジェクトを作成するか、「プロジェクト」タブから ZIP / JSON を復元してください。'
+    errNoProject: 'プロジェクトがまだ作成されていません。\n先に「ファイル → 新規プロジェクト」からプロジェクトを作成するか、「プロジェクト」タブから ZIP / JSON を復元してください。',
+    // 日本語コメント: 文字コード自動認識UI用文言
+    encodingAuto: '自動判定',
+    encodingLabel: '文字コード:',
+    encodingConverted: '{enc} ➔ UTF-8',
   },
   settingsModal: {
     title: "個人設定",
@@ -993,6 +997,13 @@ export default {
     iconJoinTip: "JOIN結合条件",
     iconWhereTip: "WHERE絞り込み",
     exportPngWarning: "【警告: 大規模な画像出力】\n現在のビジュアライザはサイズが大きく（約 {width}px × {height}px）、PNG出力処理に高い負荷がかかります。\n\nこのまま安全・軽量モード（1xスケール）でPNG出力を続行しますか？\n（キャンセルを押すと出力を中断します）\n※より軽量で鮮明な「SVG出力」のご利用がおすすめです。",
+    noColumnInfo: 'カラム情報なし',
+    condDataExtract: 'データ抽出・集計',
+    condCteRef: '共通テーブル式 (CTE) 参照',
+    condSubqueryRef: '{ctx} 参照',
+    condWithAggregate: 'WITH句へのデータ集約',
+    errNotSelect: 'SELECT文以外のクエリ、または構文解析できない形式です。',
+    errParse: '構文解析エラー: {message}',
   },
   // 日本語コメント: メタデータ属性フォールバック辞書
   metadata: {
@@ -1163,5 +1174,33 @@ export default {
     purple: 'パープル',
     cyan: 'シアン',
     pink: 'ピンク',
+  },
+  // 日本語コメント: project-service.js 用ローカライズ辞書
+  projectService: {
+    loadingProject: 'プロジェクトを読み込んでいます...',
+    savingProject: 'プロジェクトを保存中...',
+    creatingProject: 'プロジェクトを作成中...',
+    creatingSchema: 'スキーマを作成中...',
+    savingSchema: 'スキーマを保存中...',
+    errSchemaNotFound: 'スキーマ「{filename}」が存在しません',
+    parseLineInfo: ' (行 {line}: {message})',
+    errDbmlParse: 'DBML構文解析エラー (HTTP {status}){diagMsg}',
+    errNoDeleteSchema: '削除対象のスキーマが指定されていません',
+    deletingSchema: 'スキーマを削除中...',
+    errErdNameRequired: 'ER図名を入力してください',
+    creatingErd: 'ER図を作成中...',
+    errNoDeleteErd: '削除対象のER図IDが指定されていません',
+    deletingErd: 'ER図を削除中...',
+  },
+  // 日本語コメント: plugin-manager.js 用ローカライズ辞書
+  pluginManager: {
+    errNoActivate: 'デフォルトエクスポートに activate(context) メソッドが存在しません',
+    errLoadException: 'ロード・初期化例外: {message}',
+  },
+  // 日本語コメント: zip-utils.js 用ローカライズ辞書
+  zipUtils: {
+    errNoDeflate: 'DEFLATE 解凍エンジンを利用できません: {message}',
+    errInvalidZip: '無効なZIPデータです',
+    errUnsupportedMethod: '未対応のZIP圧縮方式です: method={method}',
   },
 };

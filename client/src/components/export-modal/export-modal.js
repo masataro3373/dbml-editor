@@ -6,6 +6,7 @@
 import { t, getLang } from '../../core/i18n.js';
 import { appStore } from '../../core/store.js';
 import { dialectManager } from '../../dialects/index.js';
+import { metadataManager } from '../../core/metadata-manager.js';
 import { generateHtmlDoc } from '../../core/html-doc-generator.js';
 import { generateHtmlGridDoc } from '../../core/html-grid-doc-generator.js';
 import { createZipBlob } from '../../core/zip-utils.js';
@@ -804,6 +805,10 @@ export class DbeExportModal {
     }
 
     const dialect = dialectManager.resolve(schemaModel.project?.databaseType) || appStore.state.activeDialect;
+    const dialectId = dialect?.id || schemaModel.project?.databaseType || 'standard';
+    const showSensitiveData = metadataManager
+      .getColumnAttributes(dialectId)
+      .some((attr) => attr.pluginId === 'sensitive-data');
     const formatInput = this.element.querySelector('input[name="htmlExportFormat"]:checked');
     const format = formatInput ? formatInput.value : 'card';
     const docOptions = {
@@ -811,6 +816,8 @@ export class DbeExportModal {
       dialectName: dialect?.name || schemaModel.project?.databaseType || 'Standard',
       // 日本語コメント: アプリの現在言語を HTML 仕様書の初期表示言語として引き継ぐ
       lang: getLang(),
+      // 日本語コメント: sensitive-data プラグインが有効な場合のみ機密データ表示を有効化
+      showSensitiveData,
     };
 
     // 日本語コメント: 選択された出力形式（標準カード型 / 検索強化グリッド型）に応じて HTML を生成

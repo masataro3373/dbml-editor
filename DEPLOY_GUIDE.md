@@ -12,7 +12,7 @@
 npm --prefix dbml-editor-v2 run pack:deploy
 ```
 
-- 親ディレクトリに `dbml-editor-2.0.0.zip`（DEFLATE 圧縮済み）が出力され、自動で整合性検証が実行されます。
+- 親ディレクトリに `dbml-editor-2.1.0.zip`（DEFLATE 圧縮済み）が出力され、自動で整合性検証が実行されます。
 - `node_modules/`、`dist/`、`logs/`、`storage/`、`scripts/`、`tests/`、`samples/`、`plugins/*.zip` は除外され、運用ガイド・ライセンス文書（`README.md`, `DEPLOY_GUIDE.md`, `SERVER_ADMIN_GUIDE.md`, `LICENSE.md`, `THIRD_PARTY_LICENSES.md`）が同梱されます。
 
 ---
@@ -22,11 +22,11 @@ npm --prefix dbml-editor-v2 run pack:deploy
 ### 2.1. パッケージの転送と解凍
 ```bash
 # サーバーへ ZIP を転送
-scp dbml-editor-2.0.0.zip <user>@<server-host>:/opt/
+scp dbml-editor-2.1.0.zip <user>@<server-host>:/opt/
 
 # サーバー上で解凍
 cd /opt
-unzip dbml-editor-2.0.0.zip
+unzip dbml-editor-2.1.0.zip
 cd dbml-editor
 ```
 

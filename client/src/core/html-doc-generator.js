@@ -74,6 +74,7 @@ export const HTML_DOC_I18N = {
     gridColDefault: 'デフォルト値',
     gridColFk: '関連 (FK)',
     gridColNote: '説明 (Note)',
+    gridColSensitiveData: '機密・保護区分',
     filterTableName: 'テーブル絞込...',
     filterTableLogical: '論理名絞込...',
     filterColName: 'カラム絞込...',
@@ -83,6 +84,9 @@ export const HTML_DOC_I18N = {
     filterDefault: 'デフォルト...',
     filterFk: '参照先...',
     filterNote: '説明絞込...',
+    filterSensitiveData: 'PII/PCI/encrypt...',
+    sensitiveDataBadgeTitle: '機密・保護対象データ',
+    maskingPolicyLabel: '保護方式',
     sidebarShowAllTitle: '📋 すべて表示',
     sidebarShowAllDesc: '全テーブルのカラムを表示',
     btnBackToAllTables: '📋 すべて表示に戻る',
@@ -139,6 +143,7 @@ export const HTML_DOC_I18N = {
     gridColDefault: 'Default',
     gridColFk: 'Relation (FK)',
     gridColNote: 'Description (Note)',
+    gridColSensitiveData: 'Sensitive Data',
     filterTableName: 'Filter table...',
     filterTableLogical: 'Filter logical...',
     filterColName: 'Filter column...',
@@ -148,6 +153,9 @@ export const HTML_DOC_I18N = {
     filterDefault: 'Default...',
     filterFk: 'Reference...',
     filterNote: 'Filter note...',
+    filterSensitiveData: 'PII/PCI/encrypt...',
+    sensitiveDataBadgeTitle: 'Sensitive / Protected Data',
+    maskingPolicyLabel: 'Masking',
     sidebarShowAllTitle: '📋 Show All',
     sidebarShowAllDesc: 'Display columns of all tables',
     btnBackToAllTables: '📋 Back to All Tables',
@@ -241,6 +249,16 @@ export function extractSchemaDocModel(schemaModel = {}, options = {}) {
       if (isUnique) constraints.push('UQ');
       if (isNotNull) constraints.push('NN');
 
+      // 日本語コメント: logicalName を除いた有効な拡張メタデータ (custom) を抽出
+      const custom = {};
+      if (field.custom && typeof field.custom === 'object') {
+        for (const [k, v] of Object.entries(field.custom)) {
+          if (k === 'logicalName') continue;
+          if (v === undefined || v === null || v === '' || v === false) continue;
+          custom[k] = typeof v === 'boolean' ? v : (Array.isArray(v) ? v.join(', ') : String(v));
+        }
+      }
+
       return {
         name: String(field.name || ''),
         logicalName: String(field.logicalName || ''),
@@ -253,7 +271,8 @@ export function extractSchemaDocModel(schemaModel = {}, options = {}) {
         isNotNull,
         constraints,
         fkTargetTable: String(fkTargetTable),
-        fkTargetField: String(fkTargetField)
+        fkTargetField: String(fkTargetField),
+        custom
       };
     });
 
@@ -311,6 +330,7 @@ export function extractSchemaDocModel(schemaModel = {}, options = {}) {
  * @returns {string} 完全なスタンドアロン HTML 文字列
  */
 export function generateHtmlDoc(schemaModel = {}, options = {}) {
+  const showSensitiveData = Boolean(options?.showSensitiveData);
   const docModel = extractSchemaDocModel(schemaModel, options);
   const {
     projectName,
@@ -363,6 +383,41 @@ export function generateHtmlDoc(schemaModel = {}, options = {}) {
       if (field.isUnique) badges.push('<span class="badge badge-uq" title="Unique">UQ</span>');
       if (field.isNotNull) badges.push('<span class="badge badge-nn" title="Not Null">NN</span>');
 
+      // 日本語コメント: sensitive-data プラグイン有効時のみ機密・保護データ区分バッジおよび補足メタデータを表示
+      let customMetaHtml = '';
+      if (showSensitiveData) {
+        const custom = field.custom || {};
+        const sensitiveTypes = String(custom.sensitive_types || '')
+          .split(',')
+          .map(s => s.trim())
+          .filter(Boolean);
+        const sensitiveBadgeTitle = escapeHtml(formatDocText(defaultLang, 'sensitiveDataBadgeTitle'));
+        for (const st of sensitiveTypes) {
+          badges.push(`<span class="badge badge-sensitive" data-i18n-title="sensitiveDataBadgeTitle" title="${sensitiveBadgeTitle}">🔒 ${escapeHtml(st)}</span>`);
+        }
+
+        const customMetaItems = [];
+        if (custom.masking_policy) {
+          customMetaItems.push(
+            `<span class="field-custom-item">🛡️ <span data-i18n="maskingPolicyLabel">${escapeHtml(formatDocText(defaultLang, 'maskingPolicyLabel'))}</span>: <code>${escapeHtml(custom.masking_policy)}</code></span>`
+          );
+        }
+        if (custom.security_note) {
+          customMetaItems.push(
+            `<span class="field-custom-item">🔐 ${escapeHtml(custom.security_note)}</span>`
+          );
+        }
+        for (const [k, v] of Object.entries(custom)) {
+          if (k === 'sensitive_types' || k === 'masking_policy' || k === 'security_note') continue;
+          customMetaItems.push(
+            `<span class="field-custom-item"><code>${escapeHtml(k)}</code>: ${escapeHtml(v === true ? '✓' : String(v))}</span>`
+          );
+        }
+        customMetaHtml = customMetaItems.length > 0
+          ? `<div class="field-custom-meta">${customMetaItems.join('')}</div>`
+          : '';
+      }
+
       return `
         <tr>
           <td><strong class="col-name">${fieldName}</strong></td>
@@ -372,6 +427,7 @@ export function generateHtmlDoc(schemaModel = {}, options = {}) {
           <td>${defVal ? `<code>${defVal}</code>` : '<span class="text-muted">-</span>'}</td>
           <td>
             ${desc ? `<div class="field-desc">${desc}</div>` : ''}
+            ${customMetaHtml}
             ${field.fkTargetTable ? `
               <div class="fk-link-container">
                 <span class="fk-arrow">➔</span>
@@ -380,7 +436,7 @@ export function generateHtmlDoc(schemaModel = {}, options = {}) {
                 </a>
               </div>
             ` : ''}
-            ${!desc && !field.fkTargetTable ? '<span class="text-muted">-</span>' : ''}
+            ${!desc && !customMetaHtml && !field.fkTargetTable ? '<span class="text-muted">-</span>' : ''}
           </td>
         </tr>
       `;
@@ -520,6 +576,9 @@ export function generateHtmlDoc(schemaModel = {}, options = {}) {
       --badge-nn-text: #431407;
       --badge-idx: #64748b;
       --badge-idx-text: #f8fafc;
+      --badge-sensitive-bg: rgba(239, 68, 68, 0.2);
+      --badge-sensitive-text: #fca5a5;
+      --badge-sensitive-border: rgba(239, 68, 68, 0.45);
     }
 
     /* ライトテーマ */
@@ -535,6 +594,9 @@ export function generateHtmlDoc(schemaModel = {}, options = {}) {
       --color-primary: #0284c7;
       --color-primary-hover: #0369a1;
       --table-header-bg: #f1f5f9;
+      --badge-sensitive-bg: #fee2e2;
+      --badge-sensitive-text: #b91c1c;
+      --badge-sensitive-border: #fecaca;
     }
 
     * {
@@ -840,6 +902,27 @@ export function generateHtmlDoc(schemaModel = {}, options = {}) {
     .badge-uq { background: var(--badge-uq); color: var(--badge-uq-text); }
     .badge-nn { background: var(--badge-nn); color: var(--badge-nn-text); }
     .badge-idx { background: var(--badge-idx); color: var(--badge-idx-text); }
+    .badge-sensitive {
+      background: var(--badge-sensitive-bg);
+      color: var(--badge-sensitive-text);
+      border: 1px solid var(--badge-sensitive-border);
+    }
+
+    .field-custom-meta {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      margin-top: 4px;
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    .field-custom-item {
+      display: inline-flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
 
     .text-muted {
       color: var(--text-muted);

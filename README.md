@@ -121,6 +121,29 @@ npm run dev
 
 ---
 
+## 📖 操作マニュアル (User Manual)
+
+各機能の詳細な使い方や画面操作手順は、日本語の操作マニュアルにまとめています。
+
+* **アプリ内から閲覧する**:
+  アプリ起動後、ヘッダー右上の **「❓ ヘルプ」→「📖 操作マニュアル」** をクリックすると、内蔵のマニュアルビューア（目次検索・テーマ連動対応）が別タブで開きます。
+* **GitHub 上で直接読む**:
+  * [01. はじめに・基本画面構成](./client/public/manual/contents/01_introduction.md)
+  * [02. プロジェクト & スキーマ管理](./client/public/manual/contents/02_project_and_schema.md)
+  * [03. テーブル・カラム・制約の設計](./client/public/manual/contents/03_table_and_column_editor.md)
+  * [04. テーブルグループ & ノート機能](./client/public/manual/contents/04_table_group_and_note.md)
+  * [05. ER図（実体関連図）の作成と操作](./client/public/manual/contents/05_erd_view.md)
+  * [06. インポート機能（DDL・Excel・DBML）](./client/public/manual/contents/06_import.md)
+  * [07. エクスポート & HTML仕様書出力](./client/public/manual/contents/07_export_and_docs.md)
+  * [08. マイグレーションSQL自動生成](./client/public/manual/contents/08_migration.md)
+  * [09. SQLツール（Playground & ビジュアライザ）](./client/public/manual/contents/09_sql_tools.md)
+  * [10. プラグイン・ショートカット & FAQ](./client/public/manual/contents/10_plugins_and_faq.md)
+  * [11. 変更履歴 (Change Log)](./client/public/manual/contents/change_log.md)
+
+> 📝 **各バージョンの更新内容（Change Log）はこちら** 👉 [変更履歴 (Change Log)](./client/public/manual/contents/change_log.md)
+
+---
+
 ## 🎁 同梱サンプル (`samples/`) で今すぐ体験
 
 初めて DBML Editor を触る方向けに、`samples/` ディレクトリ配下に **5業種 × マルチDBMS（Oracle / PostgreSQL / MySQL）** のサンプルデータ一式を同梱しています。
@@ -189,7 +212,7 @@ docker compose down
 ```bash
 npm run pack:deploy
 ```
-* ルート直下にプラグイン一式同梱の `dbml-editor-2.0.0.zip` が純 Node.js（OS依存なし）で自動生成されます。
+* ルート直下にプラグイン一式同梱の `dbml-editor-2.1.0.zip` が純 Node.js（OS依存なし）で自動生成されます。
 * 展開後、対象サーバーで `npm ci --omit=dev` および `npm start` を実行するだけで即座に稼働します。
 
 ### 3. スタンドアロン起動 (Node.js 直接実行)

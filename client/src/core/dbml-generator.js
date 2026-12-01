@@ -35,7 +35,7 @@ function quoteNote(text, isBlock = false, indent = '  ') {
 
   if (hasNewline || isBlock) {
     // 改行が含まれる場合、またはブロック要素の場合はトリプルクォート ''' で囲む
-    const safeText = text.replace(/'''/g, "\\'\\'\\'").replace(/\r\n|\r/g, '\n');
+    const safeText = text.replace(/\\/g, '\\\\').replace(/'''/g, "\\'\\'\\'").replace(/\r\n|\r/g, '\n');
     if (isBlock) {
       // インデントを考慮したブロックフォーマット
       const lines = safeText.split('\n').map(l => `${indent}${l}`).join('\n');
@@ -62,7 +62,7 @@ function formatMetadataValue(val) {
     return str;
   }
   if (str.includes('\n') || str.includes('\r')) {
-    const safeBlock = str.replace(/'''/g, "\\'\\'\\'").replace(/\r\n|\r/g, '\n');
+    const safeBlock = str.replace(/\\/g, '\\\\').replace(/'''/g, "\\'\\'\\'").replace(/\r\n|\r/g, '\n');
     return `'''\n${safeBlock}\n  '''`;
   }
   return `'${escapeInlineString(str)}'`;
@@ -193,7 +193,7 @@ function formatDbmlDefaultValue(defVal, fieldType) {
 
   // 文字列型の場合: 数値 '0' 等であっても必ずシングルクォートで囲む
   if (isStringType) {
-    return `'${str.replace(/'/g, "\\'")}'`;
+    return `'${escapeInlineString(str)}'`;
   }
 
   // 数値型の場合: 単純な数値であればアンクォート
@@ -206,7 +206,7 @@ function formatDbmlDefaultValue(defVal, fieldType) {
     return str;
   }
 
-  return `'${str.replace(/'/g, "\\'")}'`;
+  return `'${escapeInlineString(str)}'`;
 }
 
 /**

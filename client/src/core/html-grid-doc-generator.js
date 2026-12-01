@@ -26,6 +26,7 @@ function compactDocModelForGrid(docModel) {
         if (f.constraints && f.constraints.length > 0) compactField.constraints = f.constraints;
         if (f.fkTargetTable) compactField.fkTargetTable = f.fkTargetTable;
         if (f.fkTargetField) compactField.fkTargetField = f.fkTargetField;
+        if (f.custom && Object.keys(f.custom).length > 0) compactField.custom = f.custom;
         return compactField;
       });
       return compactTable;
@@ -40,6 +41,7 @@ function compactDocModelForGrid(docModel) {
  * @returns {string} 完全なスタンドアロン HTML 文字列
  */
 export function generateHtmlGridDoc(schemaModel = {}, options = {}) {
+  const showSensitiveData = Boolean(options?.showSensitiveData);
   const docModel = extractSchemaDocModel(schemaModel, options);
   const { projectName, databaseType, generatedDateJa, generatedDateEn, defaultLang, totalTables, totalColumns, totalRefs } = docModel;
   // 日本語コメント: 初期言語に応じた作成日時を選択してテンプレートを組み立てる
@@ -81,6 +83,9 @@ export function generateHtmlGridDoc(schemaModel = {}, options = {}) {
       --idx-bg: rgba(59, 130, 246, 0.15);
       --idx-text: #60a5fa;
       --idx-border: rgba(59, 130, 246, 0.4);
+      --sensitive-bg: rgba(239, 68, 68, 0.18);
+      --sensitive-text: #fca5a5;
+      --sensitive-border: rgba(239, 68, 68, 0.45);
       --font-sans: "Segoe UI", "Hiragino Kaku Gothic ProN", "Meiryo", sans-serif;
       --font-mono: "Cascadia Code", "Consolas", "Monaco", monospace;
     }
@@ -113,6 +118,9 @@ export function generateHtmlGridDoc(schemaModel = {}, options = {}) {
       --idx-bg: #dbeafe;
       --idx-text: #1d4ed8;
       --idx-border: #bfdbfe;
+      --sensitive-bg: #fee2e2;
+      --sensitive-text: #b91c1c;
+      --sensitive-border: #fecaca;
     }
 
     * {
@@ -731,6 +739,19 @@ export function generateHtmlGridDoc(schemaModel = {}, options = {}) {
     .badge-uq { background-color: var(--uq-bg); color: var(--uq-text); border-color: var(--uq-border); }
     .badge-nn { background-color: var(--nn-bg); color: var(--nn-text); border-color: var(--nn-border); }
     .badge-idx { background-color: var(--idx-bg); color: var(--idx-text); border-color: var(--idx-border); }
+    .badge-sensitive { background-color: var(--sensitive-bg); color: var(--sensitive-text); border-color: var(--sensitive-border); }
+
+    .sensitive-meta {
+      font-size: 11px;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
+
+    .sensitive-note {
+      font-size: 11px;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
 
     code {
       font-family: var(--font-mono);
@@ -877,6 +898,7 @@ export function generateHtmlGridDoc(schemaModel = {}, options = {}) {
                 ['colLogical', 'gridColColLogical'],
                 ['type', 'gridColType'],
                 ['constraintsText', 'gridColConstraints'],
+                ...(showSensitiveData ? [['sensitiveDataText', 'gridColSensitiveData']] : []),
                 ['defaultValue', 'gridColDefault'],
                 ['fkTarget', 'gridColFk'],
                 ['note', 'gridColNote']
@@ -890,6 +912,7 @@ export function generateHtmlGridDoc(schemaModel = {}, options = {}) {
                 ['colLogical', 'filterColLogical'],
                 ['type', 'filterType'],
                 ['constraintsText', 'filterConstraints'],
+                ...(showSensitiveData ? [['sensitiveDataText', 'filterSensitiveData']] : []),
                 ['defaultValue', 'filterDefault'],
                 ['fkTarget', 'filterFk'],
                 ['note', 'filterNote']
@@ -907,6 +930,7 @@ export function generateHtmlGridDoc(schemaModel = {}, options = {}) {
   <script>
     (function () {
       const PAGE_SIZE = 200;
+      const SHOW_SENSITIVE_DATA = ${showSensitiveData ? 'true' : 'false'};
       const I18N = ${safeJsonForScript(HTML_DOC_I18N)};
       const DOC_META = ${safeJsonForScript({ projectName, databaseType, generatedDateJa, generatedDateEn, defaultLang })};
       let currentLang = DOC_META.defaultLang === 'en' ? 'en' : 'ja';
@@ -955,6 +979,28 @@ export function generateHtmlGridDoc(schemaModel = {}, options = {}) {
           const defVal = fld.defaultValue || '';
           const note = fld.note || '';
 
+          const custom = fld.custom || {};
+          const sensitiveTypes = String(custom.sensitive_types || '')
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean);
+          const maskingPolicy = custom.masking_policy ? String(custom.masking_policy) : '';
+          const securityNote = custom.security_note ? String(custom.security_note) : '';
+          const otherCustomParts = [];
+          Object.keys(custom).forEach((k) => {
+            if (k === 'sensitive_types' || k === 'masking_policy' || k === 'security_note') return;
+            const v = custom[k];
+            if (v !== undefined && v !== null && v !== '' && v !== false) {
+              otherCustomParts.push(k + ': ' + (v === true ? '✓' : String(v)));
+            }
+          });
+          const sensitiveDataParts = [];
+          if (sensitiveTypes.length > 0) sensitiveDataParts.push(sensitiveTypes.join(' '));
+          if (maskingPolicy) sensitiveDataParts.push(maskingPolicy);
+          if (securityNote) sensitiveDataParts.push(securityNote);
+          if (otherCustomParts.length > 0) sensitiveDataParts.push(otherCustomParts.join(' '));
+          const sensitiveDataText = sensitiveDataParts.join(' ');
+
           allRows.push({
             tableName: tName,
             tableLogical: tLogical,
@@ -963,6 +1009,11 @@ export function generateHtmlGridDoc(schemaModel = {}, options = {}) {
             type,
             constraints,
             constraintsText,
+            sensitiveTypes,
+            maskingPolicy,
+            securityNote,
+            otherCustomParts,
+            sensitiveDataText,
             defaultValue: defVal,
             fkTarget,
             fkTargetTable: fld.fkTargetTable || '',
@@ -974,6 +1025,7 @@ export function generateHtmlGridDoc(schemaModel = {}, options = {}) {
               colLogical: cLogical.toLowerCase(),
               type: type.toLowerCase(),
               constraintsText: constraintsText.toLowerCase(),
+              sensitiveDataText: sensitiveDataText.toLowerCase(),
               defaultValue: defVal.toLowerCase(),
               fkTarget: fkTarget.toLowerCase(),
               note: note.toLowerCase()
@@ -992,6 +1044,7 @@ export function generateHtmlGridDoc(schemaModel = {}, options = {}) {
           colLogical: '',
           type: '',
           constraintsText: '',
+          sensitiveDataText: '',
           defaultValue: '',
           fkTarget: '',
           note: ''
@@ -1179,6 +1232,33 @@ export function generateHtmlGridDoc(schemaModel = {}, options = {}) {
             }).join('')
           : '<span class="text-muted">-</span>';
 
+        let sensitiveCellHtml = '';
+        if (SHOW_SENSITIVE_DATA) {
+          const sensitiveHtmlParts = [];
+          if (r.sensitiveTypes && r.sensitiveTypes.length > 0) {
+            sensitiveHtmlParts.push(
+              '<div>' + r.sensitiveTypes.map((st) => '<span class="badge badge-sensitive" title="' + esc(docT('sensitiveDataBadgeTitle')) + '">🔒 ' + escHighlight(st) + '</span>').join('') + '</div>'
+            );
+          }
+          if (r.maskingPolicy) {
+            sensitiveHtmlParts.push(
+              '<div class="sensitive-meta">🛡️ ' + esc(docT('maskingPolicyLabel')) + ': <code>' + escHighlight(r.maskingPolicy) + '</code></div>'
+            );
+          }
+          if (r.securityNote) {
+            sensitiveHtmlParts.push(
+              '<div class="sensitive-note">🔐 ' + escHighlight(r.securityNote) + '</div>'
+            );
+          }
+          if (r.otherCustomParts && r.otherCustomParts.length > 0) {
+            r.otherCustomParts.forEach((part) => {
+              sensitiveHtmlParts.push('<div class="sensitive-note">' + escHighlight(part) + '</div>');
+            });
+          }
+          const sensitiveHtml = sensitiveHtmlParts.length > 0 ? sensitiveHtmlParts.join('') : '<span class="text-muted">-</span>';
+          sensitiveCellHtml = '<td>' + sensitiveHtml + '</td>';
+        }
+
         const fkHtml = r.fkTarget
           ? '<button type="button" class="mono-link-btn" data-jump-table="' + esc(r.fkTargetTable) + '">➔ ' + escHighlight(r.fkTarget) + '</button>'
           : '<span class="text-muted">-</span>';
@@ -1190,6 +1270,7 @@ export function generateHtmlGridDoc(schemaModel = {}, options = {}) {
           '<td>' + (r.colLogical ? escHighlight(r.colLogical) : '<span class="text-muted">-</span>') + '</td>' +
           '<td><span class="data-type">' + escHighlight(r.type) + '</span></td>' +
           '<td>' + badgesHtml + '</td>' +
+          sensitiveCellHtml +
           '<td>' + (r.defaultValue ? '<code>' + escHighlight(r.defaultValue) + '</code>' : '<span class="text-muted">-</span>') + '</td>' +
           '<td>' + fkHtml + '</td>' +
           '<td>' + (r.note ? escHighlight(r.note) : '<span class="text-muted">-</span>') + '</td>' +
@@ -1261,7 +1342,7 @@ export function generateHtmlGridDoc(schemaModel = {}, options = {}) {
         gridStatusEl.innerHTML = statusHtml;
 
         if (rows.length === 0) {
-          gridBodyEl.innerHTML = '<tr><td colspan="9" class="empty-row-cell">' + esc(docT('gridEmptyMessage')) + '</td></tr>';
+          gridBodyEl.innerHTML = '<tr><td colspan="' + (SHOW_SENSITIVE_DATA ? 10 : 9) + '" class="empty-row-cell">' + esc(docT('gridEmptyMessage')) + '</td></tr>';
           updateLoadMoreBar();
           return;
         }

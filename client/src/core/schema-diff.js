@@ -549,6 +549,7 @@ export function parseDbmlToAst(dbmlText) {
           const opts = parseOptionsBracket(optsStr);
           const isPk = Boolean(opts.pk);
           const isNotNull = Boolean(opts['not null'] || opts.notnull);
+          const isIncrement = Boolean(opts.increment);
           const defaultVal = opts.default !== undefined ? opts.default : undefined;
           const rawNoteVal = opts.note !== undefined ? opts.note : undefined;
           const logicalNameVal = opts.logical_name || opts.logicalname || undefined;
@@ -603,6 +604,7 @@ export function parseDbmlToAst(dbmlText) {
             pk: isPk,
             notNull: isNotNull,
             not_null: isNotNull,
+            increment: isIncrement,
             default: defaultVal,
             note: colCleanNote,
             logicalName: colLogicalName,
@@ -615,14 +617,14 @@ export function parseDbmlToAst(dbmlText) {
       }
     }
 
-    // スタンドアロン Ref 参照定義: Ref fk_name: tbl1.col1 > tbl2.col2 [delete: cascade, update: no action]
-    const refMatch = trimmed.match(/^Ref(?:\s+([\w_]+))?:\s*([^\s]+)\s*([><\-]|<>)\s*([^\s\[]+)(?:\s*\[(.*)\])?/i);
+    // スタンドアロン Ref 参照定義: Ref "fk_name": tbl1.col1 > tbl2.col2 [delete: cascade, update: no action]
+    const refMatch = trimmed.match(/^Ref(?:\s+(?:"([^"]+)"|([\w_]+)))?:\s*([^\s]+)\s*(\?<>?\??|<>?\??|\?[><\-]\??|[><\-]\??)\s*([^\s\[]+)(?:\s*\[(.*)\])?/i);
     if (refMatch) {
-      const refName = refMatch[1] || '';
-      const rawFrom = refMatch[2].replace(/"/g, '');
-      const op = refMatch[3];
-      const rawTo = refMatch[4].replace(/"/g, '');
-      const refOptsStr = refMatch[5] || '';
+      const refName = refMatch[1] || refMatch[2] || '';
+      const rawFrom = refMatch[3].replace(/"/g, '');
+      const op = refMatch[4];
+      const rawTo = refMatch[5].replace(/"/g, '');
+      const refOptsStr = refMatch[6] || '';
       const refOpts = parseOptionsBracket(refOptsStr);
 
       const parseEndpoint = (endpoint) => {
@@ -634,8 +636,14 @@ export function parseDbmlToAst(dbmlText) {
         return { table, cols };
       };
 
-      const fromInfo = parseEndpoint(rawFrom);
-      const toInfo = parseEndpoint(rawTo);
+      let fromInfo = parseEndpoint(rawFrom);
+      let toInfo = parseEndpoint(rawTo);
+      // 日本語コメント: '<' 系演算子（親 < 子、例: '<', '<?', '?<'）の場合は子テーブル側を fromTable に正規化
+      if (op.includes('<') && !op.includes('>')) {
+        const tmp = fromInfo;
+        fromInfo = toInfo;
+        toInfo = tmp;
+      }
 
       const refObj = {
         name: refName || refOpts.name || '',

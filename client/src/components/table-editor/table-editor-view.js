@@ -210,6 +210,8 @@ export class DbeTableEditorView {
         label: metadataManager.resolveLabel(schema),
         type: schema.type || 'text',
         description: schema.description || '',
+        options: schema?.options || null,
+        default: schema?.default ?? '',
         isCustom: false,
       });
     });
@@ -1222,7 +1224,13 @@ export class DbeTableEditorView {
         .map(attr => {
           const curVal = selectedCol.custom[attr.key] !== undefined
             ? selectedCol.custom[attr.key]
-            : '';
+            : (attr.default !== undefined ? attr.default : '');
+          const rawOptions = Array.isArray(attr.options) ? attr.options : [];
+          const normOptions = rawOptions.map(opt => (
+            typeof opt === 'string'
+              ? { value: opt, label: opt }
+              : { value: opt?.value ?? '', label: opt?.label ?? opt?.value ?? '' }
+          ));
 
           let inputWidget = '';
           if (attr.type === 'boolean') {
@@ -1231,6 +1239,37 @@ export class DbeTableEditorView {
                 <input type="checkbox" class="col-meta-input" data-key="${escapeAttr(attr.key)}" data-type="boolean" ${curVal ? 'checked' : ''} />
                 <span>${escapeHtml(attr.label)}</span>
               </label>
+            `;
+          } else if (attr.type === 'select') {
+            const hasEmptyOpt = normOptions.some(o => String(o.value) === '');
+            const optionsHtml = [
+              ...(!hasEmptyOpt ? [`<option value="" ${String(curVal) === '' ? 'selected' : ''}>-</option>`] : []),
+              ...normOptions.map(o => `<option value="${escapeAttr(o.value)}" ${String(curVal) === String(o.value) ? 'selected' : ''}>${escapeHtml(o.label)}</option>`),
+            ].join('');
+            inputWidget = `
+              <label class="col-meta-field-label" for="col-meta-${escapeAttr(attr.key)}">${escapeHtml(attr.label)}</label>
+              <select class="col-meta-input" id="col-meta-${escapeAttr(attr.key)}" data-key="${escapeAttr(attr.key)}" data-type="select">
+                ${optionsHtml}
+              </select>
+            `;
+          } else if (attr.type === 'multiselect') {
+            // 日本語コメント: カンマ区切り文字列または配列を Set に変換してチェック状態を復元
+            const selectedSet = new Set(
+              Array.isArray(curVal)
+                ? curVal.map(v => String(v).trim()).filter(Boolean)
+                : String(curVal || '').split(',').map(v => v.trim()).filter(Boolean)
+            );
+            const checkboxesHtml = normOptions.map(o => `
+              <label class="col-meta-multiselect-item">
+                <input type="checkbox" class="col-meta-multiselect-chk" data-key="${escapeAttr(attr.key)}" value="${escapeAttr(o.value)}" ${selectedSet.has(String(o.value)) ? 'checked' : ''} />
+                <span>${escapeHtml(o.label)}</span>
+              </label>
+            `).join('');
+            inputWidget = `
+              <label class="col-meta-field-label">${escapeHtml(attr.label)}</label>
+              <div class="col-meta-multiselect" data-key="${escapeAttr(attr.key)}">
+                ${checkboxesHtml}
+              </div>
             `;
           } else if (attr.type === 'textarea') {
             inputWidget = `
@@ -1245,7 +1284,7 @@ export class DbeTableEditorView {
           }
 
           return `
-            <div class="col-meta-row ${attr.type === 'textarea' ? 'col-meta-row-full' : ''}">
+            <div class="col-meta-row ${attr.type === 'textarea' || attr.type === 'multiselect' ? 'col-meta-row-full' : ''}">
               <div class="col-meta-input-wrap">
                 ${inputWidget}
               </div>
@@ -1708,6 +1747,21 @@ export class DbeTableEditorView {
             val = e.target.value.trim();
           }
           selectedCol.custom[key] = val;
+          this.pushHistory();
+        });
+      });
+
+      // 3b. 複数選択チェックボックス群 (multiselect) の変更
+      container.querySelectorAll('.col-meta-multiselect-chk').forEach(chk => {
+        chk.addEventListener('change', (e) => {
+          const key = e.target.getAttribute('data-key');
+          if (!key) return;
+          if (!selectedCol.custom) selectedCol.custom = {};
+          const group = container.querySelector(`.col-meta-multiselect[data-key="${CSS.escape(key)}"]`);
+          const checkedVals = group
+            ? Array.from(group.querySelectorAll('.col-meta-multiselect-chk:checked')).map(c => c.value)
+            : [];
+          selectedCol.custom[key] = checkedVals.join(', ');
           this.pushHistory();
         });
       });
@@ -2619,6 +2673,12 @@ export class DbeTableEditorView {
       const curVal = f.custom && f.custom[attr.key] !== undefined
         ? f.custom[attr.key]
         : (attr.default !== undefined ? attr.default : '');
+      const rawOptions = Array.isArray(attr.options) ? attr.options : [];
+      const normOptions = rawOptions.map(opt => (
+        typeof opt === 'string'
+          ? { value: opt, label: opt }
+          : { value: opt?.value ?? '', label: opt?.label ?? opt?.value ?? '' }
+      ));
 
       if (attr.type === 'boolean') {
         return `
@@ -2627,6 +2687,40 @@ export class DbeTableEditorView {
               <input type="checkbox" id="modal-attr-${attr.key}" ${curVal ? 'checked' : ''} />
               <span>${escapeHtml(labelText)}</span>
             </label>
+          </div>
+        `;
+      } else if (attr.type === 'select') {
+        const hasEmptyOpt = normOptions.some(o => String(o.value) === '');
+        const optionsHtml = [
+          ...(!hasEmptyOpt ? [`<option value="" ${String(curVal) === '' ? 'selected' : ''}>-</option>`] : []),
+          ...normOptions.map(o => `<option value="${escapeAttr(o.value)}" ${String(curVal) === String(o.value) ? 'selected' : ''}>${escapeHtml(o.label)}</option>`),
+        ].join('');
+        return `
+          <div class="form-group">
+            <label for="modal-attr-${attr.key}">${escapeHtml(labelText)}</label>
+            <select id="modal-attr-${attr.key}">
+              ${optionsHtml}
+            </select>
+          </div>
+        `;
+      } else if (attr.type === 'multiselect') {
+        const selectedSet = new Set(
+          Array.isArray(curVal)
+            ? curVal.map(v => String(v).trim()).filter(Boolean)
+            : String(curVal || '').split(',').map(v => v.trim()).filter(Boolean)
+        );
+        const checkboxesHtml = normOptions.map(o => `
+          <label class="col-meta-multiselect-item">
+            <input type="checkbox" class="col-meta-multiselect-chk" value="${escapeAttr(o.value)}" ${selectedSet.has(String(o.value)) ? 'checked' : ''} />
+            <span>${escapeHtml(o.label)}</span>
+          </label>
+        `).join('');
+        return `
+          <div class="form-group">
+            <label>${escapeHtml(labelText)}</label>
+            <div class="col-meta-multiselect" id="modal-attr-${attr.key}">
+              ${checkboxesHtml}
+            </div>
           </div>
         `;
       } else if (attr.type === 'textarea') {
@@ -2675,6 +2769,9 @@ export class DbeTableEditorView {
         if (!el) return;
         if (attr.type === 'boolean') {
           f.custom[attr.key] = el.checked;
+        } else if (attr.type === 'multiselect') {
+          const checkedVals = Array.from(el.querySelectorAll('.col-meta-multiselect-chk:checked')).map(c => c.value);
+          f.custom[attr.key] = checkedVals.join(', ');
         } else if (attr.type === 'number') {
           f.custom[attr.key] = el.value === '' ? '' : Number(el.value);
         } else {
