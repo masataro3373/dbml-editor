@@ -32,7 +32,7 @@ export default {
     user_lang: '表示言語',
     user_theme: 'テーマ',
     about_title: 'DBML Editor について',
-    about_version: 'バージョン: 2.1.0',
+    about_version: 'バージョン: 2.2.0',
     about_desc: '複数スキーマ、DBMS方言連動、クロススキーマERDに対応したDBMLモデリングツールです。',
     about_close: '閉じる',
     feature_coming_soon: '「{feature}」機能は現在準備中です。',
@@ -1004,6 +1004,24 @@ export default {
     condWithAggregate: 'WITH句へのデータ集約',
     errNotSelect: 'SELECT文以外のクエリ、または構文解析できない形式です。',
     errParse: '構文解析エラー: {message}',
+    // 日本語コメント: DBML未定義オブジェクト（VIEW / SYNONYM等）用バッジ・ツールチップ
+    badgeViewSyn: 'VIEW / SYN',
+    badgeViewSynTip: 'DBML未定義オブジェクト（View / Synonym等）のため、クエリ内で使用されているカラムのみを表示しています',
+    // 日本語コメント: Step 2 WITH句 (CTE) スコープコンテナ用リソース
+    scopeWithTitle: '🗂️ WITH: {name}',
+    joinTypeCteFlow: 'WITHフロー',
+    // 日本語コメント: Step 3 ネストされたサブクエリスコープコンテナ用リソース
+    scopeSubFromTitle: '📦 SubQuery [FROM: {name}]',
+    scopeSubSelectTitle: '📌 SubQuery [SELECT列: {name}]',
+    scopeSubWhereTitle: '🔍 SubQuery [WHERE {name}]',
+    scopeSubCaseWhenTitle: '🔀 SubQuery [CASE WHEN: {name}]',
+    scopeSubCaseThenTitle: '🔀 SubQuery [CASE THEN: {name}]',
+    // 日本語コメント: Step 4 CASE文表現強化用リソース
+    iconCaseTip: 'CASE式内参照',
+    caseBadge: '🔀 CASE ({count})',
+    caseBadgeTip: 'クリックしてCASE分岐構造を展開/折りたたみ',
+    caseNestLabel: 'ネスト CASE',
+    caseSubqueryBadge: '📦 {id}',
   },
   // 日本語コメント: メタデータ属性フォールバック辞書
   metadata: {

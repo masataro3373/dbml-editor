@@ -13,6 +13,69 @@ import { sql } from '@codemirror/lang-sql';
 import { autocompletion, startCompletion } from '@codemirror/autocomplete';
 import './query-visualizer.css';
 
+// 日本語コメント: スコープコンテナおよびカード配置用のレイアウト定数
+const SCOPE_LAYOUT = {
+  HEADER_HEIGHT: 38,
+  PAD_X: 24,
+  PAD_TOP: 20,
+  PAD_BOTTOM: 24,
+  LAYER_GAP_X: 120,
+  ITEM_GAP_Y: 36,
+  ROOT_START_X: 60,
+  ROOT_START_Y: 60
+};
+
+/**
+ * 日本語コメント: 2つの矩形（ノードカードまたはスコープボックス）間の3次ベジェ曲線ジオメトリを算出する純粋関数
+ * renderLinks() と generateSvgString() の双方から共通利用します。
+ * @param {{x: number, y: number, width: number, height: number}} leftRect
+ * @param {{x: number, y: number, width: number, height: number}} rightRect
+ * @param {number} y1 - 左側接続点のY座標
+ * @param {number} y2 - 右側接続点のY座標
+ * @returns {{x1: number, y1: number, x2: number, y2: number, cp1X: number, cp2X: number, pathData: string, midX: number, midY: number}}
+ */
+function computeLinkGeometry(leftRect, rightRect, y1, y2) {
+  const leftRightEdge = leftRect.x + leftRect.width;
+  const rightRightEdge = rightRect.x + rightRect.width;
+  let x1, x2, cp1X, cp2X;
+
+  if (leftRightEdge <= rightRect.x) {
+    // 左要素が完全に右要素の左側にある
+    x1 = leftRightEdge + 8;
+    x2 = rightRect.x - 8;
+    const offset = Math.max(40, Math.min(120, Math.abs(x2 - x1) / 2));
+    cp1X = x1 + offset;
+    cp2X = x2 - offset;
+  } else if (rightRightEdge <= leftRect.x) {
+    // 左要素が完全に右要素の右側にある
+    x1 = leftRect.x - 8;
+    x2 = rightRightEdge + 8;
+    const offset = Math.max(40, Math.min(120, Math.abs(x2 - x1) / 2));
+    cp1X = x1 - offset;
+    cp2X = x2 + offset;
+  } else if (leftRect.x <= rightRect.x) {
+    // 水平方向に重なっている場合（左辺同士から外へ出す）
+    x1 = leftRect.x - 8;
+    x2 = rightRect.x - 8;
+    const offset = Math.max(50, Math.min(100, Math.abs(y2 - y1) * 0.4 + 40));
+    cp1X = x1 - offset;
+    cp2X = x2 - offset;
+  } else {
+    // 水平方向に重なっている場合（右辺同士から外へ出す）
+    x1 = leftRightEdge + 8;
+    x2 = rightRightEdge + 8;
+    const offset = Math.max(50, Math.min(100, Math.abs(y2 - y1) * 0.4 + 40));
+    cp1X = x1 + offset;
+    cp2X = x2 + offset;
+  }
+
+  const pathData = `M ${x1} ${y1} C ${cp1X} ${y1}, ${cp2X} ${y2}, ${x2} ${y2}`;
+  const midX = 0.125 * x1 + 0.375 * cp1X + 0.375 * cp2X + 0.125 * x2;
+  const midY = (y1 + y2) / 2;
+
+  return { x1, y1, x2, y2, cp1X, cp2X, pathData, midX, midY };
+}
+
 export class DbeQueryVisualizer {
   constructor(container) {
     this.container = container;
@@ -30,18 +93,23 @@ export class DbeQueryVisualizer {
 
     // 解析結果およびノード位置データ
     this.parsedResult = null;
-    this.nodePositions = new Map(); // alias -> { x, y, width, height }
-    this.foldedNodes = new Map(); // 日本語コメント: alias -> boolean (10カラム超の折りたたみ状態)
+    this.nodePositions = new Map(); // 日本語コメント: table.id -> { x, y, width, height }
+    this.scopePositions = new Map(); // 日本語コメント: scope.id -> { x, y, width, height, title, type, parentScopeId }
+    this.foldedNodes = new Map(); // 日本語コメント: table.id -> boolean (10カラム超の折りたたみ状態)
     this.activeTab = 'select';
     this.selectedDefaultSchema = '';
 
-    // 日本語コメント: v1準拠の双方向ハイライト状態
+    // 日本語コメント: v1準拠の双方向ハイライト状態（Step 4 で複数ターゲット・スコープ一括ハイライト対応）
     this.highlightedSelectKey = null;
+    this.highlightedTargets = []; // [{ nodeKey, columnName }]
+    this.highlightedScopeIds = []; // ['sub_x', ...]
     this.highlightedJoinIndex = null;
     this.highlightedWhereIndex = null;
+    this.expandedCaseKeys = new Set(); // 左パネルのCASE分岐ツリー展開状態 ('select-0', 'where-1'等)
 
     // ドラッグ状態
     this.dragTargetNode = null;
+    this.dragTargetScope = null;
     this.dragOffsetX = 0;
     this.dragOffsetY = 0;
 
@@ -340,7 +408,7 @@ export class DbeQueryVisualizer {
     }, { passive: false });
 
     canvasPane.addEventListener('mousedown', (e) => {
-      if (e.target.closest('.qv-node-card') || e.target.closest('.qv-bottom-toolbar')) {
+      if (e.target.closest('.qv-node-card') || e.target.closest('.qv-scope-header') || e.target.closest('.qv-bottom-toolbar')) {
         return;
       }
       this.isPanning = true;
@@ -354,6 +422,51 @@ export class DbeQueryVisualizer {
         this.panX = e.clientX - this.panStartX;
         this.panY = e.clientY - this.panStartY;
         this.updateCanvasTransform();
+      } else if (this.dragTargetScope) {
+        // 日本語コメント: スコープヘッダードラッグ時に配下の全テーブルおよび子孫スコープを同期移動
+        const { scopeId, startMouseX, startMouseY, startScopePos, childNodes, childScopes, parentScopeId } = this.dragTargetScope;
+        const dx = (e.clientX - startMouseX) / this.scale;
+        const dy = (e.clientY - startMouseY) / this.scale;
+
+        const targetScopePos = this.scopePositions.get(scopeId);
+        if (targetScopePos && startScopePos) {
+          targetScopePos.x = startScopePos.x + dx;
+          targetScopePos.y = startScopePos.y + dy;
+          const boxEl = this.element.querySelector(`.qv-scope-box[data-scope-id="${CSS.escape(scopeId)}"]`);
+          if (boxEl) {
+            boxEl.style.left = `${targetScopePos.x}px`;
+            boxEl.style.top = `${targetScopePos.y}px`;
+          }
+        }
+
+        childScopes.forEach(({ id, startX, startY, el }) => {
+          const sPos = this.scopePositions.get(id);
+          if (sPos) {
+            sPos.x = startX + dx;
+            sPos.y = startY + dy;
+          }
+          if (el) {
+            el.style.left = `${startX + dx}px`;
+            el.style.top = `${startY + dy}px`;
+          }
+        });
+
+        childNodes.forEach(({ id, startX, startY, el }) => {
+          const nPos = this.nodePositions.get(id);
+          if (nPos) {
+            nPos.x = startX + dx;
+            nPos.y = startY + dy;
+          }
+          if (el) {
+            el.style.left = `${startX + dx}px`;
+            el.style.top = `${startY + dy}px`;
+          }
+        });
+
+        if (parentScopeId && this.scopePositions.has(parentScopeId)) {
+          this.recalculateScopeBounds(parentScopeId);
+        }
+        this.renderLinks();
       } else if (this.dragTargetNode) {
         const x = (e.clientX - this.dragOffsetX - this.panX) / this.scale;
         const y = (e.clientY - this.dragOffsetY - this.panY) / this.scale;
@@ -361,11 +474,16 @@ export class DbeQueryVisualizer {
         node.style.left = `${x}px`;
         node.style.top = `${y}px`;
 
-        const alias = node.getAttribute('data-alias');
-        if (alias && this.nodePositions.has(alias)) {
-          const pos = this.nodePositions.get(alias);
+        // 日本語コメント: data-node-id（フォールバックで data-alias）でノード座標を更新
+        const nodeId = node.getAttribute('data-node-id') || node.getAttribute('data-alias');
+        if (nodeId && this.nodePositions.has(nodeId)) {
+          const pos = this.nodePositions.get(nodeId);
           pos.x = x;
           pos.y = y;
+        }
+        const scopeId = node.getAttribute('data-scope-id');
+        if (scopeId && this.scopePositions.has(scopeId)) {
+          this.recalculateScopeBounds(scopeId);
         }
         this.renderLinks();
       }
@@ -377,6 +495,7 @@ export class DbeQueryVisualizer {
         canvasPane.style.cursor = 'default';
       }
       this.dragTargetNode = null;
+      this.dragTargetScope = null;
     });
 
     this.element.querySelector('#btnZoomIn')?.addEventListener('click', () => {
@@ -492,8 +611,11 @@ export class DbeQueryVisualizer {
       defaultSchema
     });
     this.highlightedSelectKey = null;
+    this.highlightedTargets = [];
+    this.highlightedScopeIds = [];
     this.highlightedJoinIndex = null;
     this.highlightedWhereIndex = null;
+    this.expandedCaseKeys.clear();
 
     this.renderPanelContent();
     this.layoutAndRenderCanvas();
@@ -502,12 +624,15 @@ export class DbeQueryVisualizer {
   /**
    * 日本語コメント: DBML定義上のカラム存在チェック (⚠️ NOT FOUND 警告用)
    */
-  checkColumnExists(alias, columnName) {
-    if (!alias || !columnName || columnName === '*' || columnName.endsWith('.*')) return true;
+  checkColumnExists(tableIdOrAlias, columnName) {
+    if (!tableIdOrAlias || !columnName || columnName === '*' || columnName.endsWith('.*')) return true;
     // 関数式・演算式（括弧やスペースを含む）はスキップ
     if (/[()\s]/.test(columnName)) return true;
 
-    const table = (this.parsedResult?.tables || []).find(t => t.alias.toLowerCase() === alias.toLowerCase());
+    const tables = this.parsedResult?.tables || [];
+    const keyLower = String(tableIdOrAlias).toLowerCase();
+    const table = tables.find(t => t.id === tableIdOrAlias)
+      || tables.find(t => (t.alias || '').toLowerCase() === keyLower);
     if (!table || !table.hasSchemaDef || !Array.isArray(table.columns) || table.columns.length === 0) {
       return true;
     }
@@ -517,9 +642,12 @@ export class DbeQueryVisualizer {
   /**
    * 日本語コメント: DBML定義上のPK/Index有無チェック (⚠️ NO INDEX 警告用)
    */
-  checkColumnIndex(alias, columnName) {
-    if (!alias || !columnName) return true;
-    const table = (this.parsedResult?.tables || []).find(t => t.alias.toLowerCase() === alias.toLowerCase());
+  checkColumnIndex(tableIdOrAlias, columnName) {
+    if (!tableIdOrAlias || !columnName) return true;
+    const tables = this.parsedResult?.tables || [];
+    const keyLower = String(tableIdOrAlias).toLowerCase();
+    const table = tables.find(t => t.id === tableIdOrAlias)
+      || tables.find(t => (t.alias || '').toLowerCase() === keyLower);
     if (!table || !table.hasSchemaDef || !Array.isArray(table.columns) || table.columns.length === 0) {
       return true;
     }
@@ -529,11 +657,11 @@ export class DbeQueryVisualizer {
   }
 
   /**
-   * 日本語コメント: 指定エイリアスのノードがキャンバス中央付近に来るよう自動パン
+   * 日本語コメント: 指定ノードIDのカードがキャンバス中央付近に来るよう自動パン
    */
-  focusCanvasOnAlias(alias) {
-    if (!alias) return;
-    const pos = this.nodePositions.get(alias.toLowerCase());
+  focusCanvasOnNode(nodeId) {
+    if (!nodeId) return;
+    const pos = this.nodePositions.get(nodeId) || this.scopePositions.get(nodeId);
     const pane = this.element.querySelector('#qvCanvasPane');
     if (!pos || !pane) return;
 
@@ -548,7 +676,23 @@ export class DbeQueryVisualizer {
   }
 
   /**
-   * 日本語コメント: 左パネル選択状態に応じてキャンバス上のカラム・JOIN線・WHEREバッジを強調表示
+   * 日本語コメント: 指定エイリアス（またはノードID）のノードがキャンバス中央付近に来るよう自動パン（互換維持）
+   */
+  focusCanvasOnAlias(aliasOrId) {
+    if (!aliasOrId) return;
+    if (this.nodePositions.has(aliasOrId)) {
+      this.focusCanvasOnNode(aliasOrId);
+      return;
+    }
+    const keyLower = String(aliasOrId).toLowerCase();
+    const matched = (this.parsedResult?.tables || []).find(t => (t.alias || '').toLowerCase() === keyLower);
+    if (matched) {
+      this.focusCanvasOnNode(matched.id);
+    }
+  }
+
+  /**
+   * 日本語コメント: 左パネル選択状態に応じてキャンバス上のカラム・スコープ枠・JOIN線・WHEREバッジを強調表示
    */
   applyCanvasHighlights() {
     const nodesContainer = this.element.querySelector('#qvNodesContainer');
@@ -557,19 +701,38 @@ export class DbeQueryVisualizer {
     if (nodesContainer) {
       nodesContainer.querySelectorAll('.qv-field-row.is-highlighted').forEach(el => el.classList.remove('is-highlighted'));
       nodesContainer.querySelectorAll('.qv-where-badge.is-highlighted').forEach(el => el.classList.remove('is-highlighted'));
+      nodesContainer.querySelectorAll('.qv-scope-box.is-highlighted').forEach(el => el.classList.remove('is-highlighted'));
 
-      if (this.highlightedSelectKey) {
-        const [tAlias, cName] = this.highlightedSelectKey.split('.');
-        const card = tAlias
-          ? nodesContainer.querySelector(`.qv-node-card[data-alias="${tAlias}"]`)
-          : null;
-        if (card && cName) {
-          if (cName === '*') {
-            card.querySelectorAll('.qv-field-row').forEach(r => r.classList.add('is-highlighted'));
-          } else {
-            card.querySelector(`.qv-field-row[data-field="${cName}"]`)?.classList.add('is-highlighted');
-          }
+      const cards = Array.from(nodesContainer.querySelectorAll('.qv-node-card'));
+      const highlightTarget = (nodeKey, cName) => {
+        if (!nodeKey || !cName) return;
+        const card = cards.find(el => el.getAttribute('data-node-id') === nodeKey)
+          || cards.find(el => el.getAttribute('data-alias') === String(nodeKey).toLowerCase());
+        if (!card) return;
+        if (cName === '*') {
+          card.querySelectorAll('.qv-field-row').forEach(r => r.classList.add('is-highlighted'));
+        } else {
+          const targetRow = Array.from(card.querySelectorAll('.qv-field-row'))
+            .find(r => r.getAttribute('data-field') === String(cName).toLowerCase());
+          targetRow?.classList.add('is-highlighted');
         }
+      };
+
+      // 複数ターゲット指定がある場合は一括ハイライト、無ければ従来の単一キーを使用
+      if (Array.isArray(this.highlightedTargets) && this.highlightedTargets.length > 0) {
+        this.highlightedTargets.forEach(t => highlightTarget(t.nodeKey, t.columnName));
+      } else if (this.highlightedSelectKey) {
+        const [nodeKey, cName] = this.highlightedSelectKey.split('::');
+        highlightTarget(nodeKey, cName);
+      }
+
+      // CASE 内包サブクエリ等のスコープコンテナを一括ハイライト
+      if (Array.isArray(this.highlightedScopeIds) && this.highlightedScopeIds.length > 0) {
+        this.highlightedScopeIds.forEach(sId => {
+          if (!sId) return;
+          const box = nodesContainer.querySelector(`.qv-scope-box[data-scope-id="${CSS.escape(sId)}"]`);
+          box?.classList.add('is-highlighted');
+        });
       }
 
       if (this.highlightedWhereIndex !== null) {
@@ -583,6 +746,31 @@ export class DbeQueryVisualizer {
       linksGroup.querySelectorAll('.qv-join-group').forEach((group, idx) => {
         group.classList.toggle('is-highlighted', this.highlightedJoinIndex === idx);
       });
+    }
+  }
+
+  /**
+   * 日本語コメント: 複数ターゲットまたは内包スコープの先頭要素へキャンバスをフォーカス
+   */
+  focusOnTargetsOrScopes(targets = [], scopeIds = [], fallbackNodeId = '', fallbackAlias = '') {
+    const firstTarget = Array.isArray(targets) ? targets.find(t => t && t.nodeKey) : null;
+    if (firstTarget) {
+      if (this.nodePositions.has(firstTarget.nodeKey)) {
+        this.focusCanvasOnNode(firstTarget.nodeKey);
+      } else {
+        this.focusCanvasOnAlias(firstTarget.nodeKey);
+      }
+      return;
+    }
+    const firstScope = Array.isArray(scopeIds) ? scopeIds.find(Boolean) : null;
+    if (firstScope) {
+      this.focusCanvasOnNode(firstScope);
+      return;
+    }
+    if (fallbackNodeId) {
+      this.focusCanvasOnNode(fallbackNodeId);
+    } else if (fallbackAlias && fallbackAlias !== 'global' && fallbackAlias !== 'having') {
+      this.focusCanvasOnAlias(fallbackAlias);
     }
   }
 
@@ -602,7 +790,7 @@ export class DbeQueryVisualizer {
    */
   fitView() {
     const pane = this.element.querySelector('#qvCanvasPane');
-    if (!pane || this.nodePositions.size === 0) return;
+    if (!pane || (this.nodePositions.size === 0 && this.scopePositions.size === 0)) return;
 
     let minX = Infinity;
     let minY = Infinity;
@@ -614,6 +802,12 @@ export class DbeQueryVisualizer {
       minY = Math.min(minY, pos.y);
       maxX = Math.max(maxX, pos.x + (pos.width || 280));
       maxY = Math.max(maxY, pos.y + (pos.height || 240));
+    }
+    for (const sPos of this.scopePositions.values()) {
+      minX = Math.min(minX, sPos.x);
+      minY = Math.min(minY, sPos.y);
+      maxX = Math.max(maxX, sPos.x + (sPos.width || 320));
+      maxY = Math.max(maxY, sPos.y + (sPos.height || 260));
     }
 
     if (minX === Infinity) return;
@@ -633,6 +827,133 @@ export class DbeQueryVisualizer {
     this.panX = Math.round(paneW / 2 - centerX * this.scale);
     this.panY = Math.round(paneH / 2 - centerY * this.scale);
     this.updateCanvasTransform();
+  }
+
+  /**
+   * 日本語コメント: 各スコープのネスト深さ（depth: ルート直下=0）を算出
+   * @param {Array<Object>} scopes
+   * @returns {Map<string, number>}
+   */
+  getScopeDepthMap(scopes = []) {
+    const scopeById = new Map();
+    scopes.forEach(sc => {
+      if (sc && sc.id) scopeById.set(sc.id, sc);
+    });
+
+    const depthMap = new Map();
+    const calcDepth = (scopeId, visited = new Set()) => {
+      if (depthMap.has(scopeId)) return depthMap.get(scopeId);
+      if (visited.has(scopeId)) return 0;
+      visited.add(scopeId);
+
+      const sc = scopeById.get(scopeId);
+      if (!sc || !sc.parentScopeId || sc.parentScopeId === 'main' || !scopeById.has(sc.parentScopeId)) {
+        depthMap.set(scopeId, 0);
+        return 0;
+      }
+      const d = calcDepth(sc.parentScopeId, visited) + 1;
+      depthMap.set(scopeId, d);
+      return d;
+    };
+
+    scopes.forEach(sc => {
+      if (sc && sc.id) calcDepth(sc.id);
+    });
+    return depthMap;
+  }
+
+  /**
+   * 日本語コメント: サブクエリスコープのコンテキスト種別に応じたCSSクラスを返却
+   * @param {Object} scope
+   * @returns {string}
+   */
+  getScopeContextClass(scope) {
+    if (!scope || scope.type !== 'subquery') return '';
+    switch (scope.subType) {
+      case 'FROM':
+        return 'is-subquery-from';
+      case 'SELECT':
+        return 'is-subquery-select';
+      case 'WHERE':
+        return 'is-subquery-where';
+      case 'CASE_WHEN':
+      case 'CASE_THEN':
+        return 'is-subquery-case';
+      default:
+        return 'is-subquery-from';
+    }
+  }
+
+  /**
+   * 日本語コメント: スコープ種別・コンテキストに応じた見出しテキスト（i18n対応）を生成
+   * @param {Object} scope
+   * @returns {string}
+   */
+  formatScopeTitle(scope) {
+    if (!scope) return '';
+    const name = scope.title || scope.id;
+    if (scope.type === 'subquery') {
+      switch (scope.subType) {
+        case 'FROM':
+          return t('queryVis.scopeSubFromTitle', { name });
+        case 'SELECT':
+          return t('queryVis.scopeSubSelectTitle', { name });
+        case 'WHERE':
+          return t('queryVis.scopeSubWhereTitle', { name });
+        case 'CASE_WHEN':
+          return t('queryVis.scopeSubCaseWhenTitle', { name });
+        case 'CASE_THEN':
+          return t('queryVis.scopeSubCaseThenTitle', { name });
+        default:
+          return t('queryVis.scopeSubFromTitle', { name });
+      }
+    }
+    return t('queryVis.scopeWithTitle', { name });
+  }
+
+  /**
+   * 日本語コメント: SVGエクスポート時のスコープ種別・深さに応じた配色を取得
+   * @param {Object} scope
+   * @param {number} depth
+   * @returns {{fill: string, stroke: string, headerFill: string}}
+   */
+  getScopeSvgStyle(scope, depth = 0) {
+    const boost = Math.min(0.06, depth * 0.02);
+    if (scope && scope.type === 'subquery') {
+      switch (scope.subType) {
+        case 'SELECT':
+          return {
+            fill: `rgba(59, 130, 246, ${(0.06 + boost).toFixed(2)})`,
+            stroke: 'rgba(59, 130, 246, 0.7)',
+            headerFill: 'rgba(59, 130, 246, 0.22)'
+          };
+        case 'WHERE':
+          return {
+            fill: `rgba(245, 158, 11, ${(0.06 + boost).toFixed(2)})`,
+            stroke: 'rgba(245, 158, 11, 0.7)',
+            headerFill: 'rgba(245, 158, 11, 0.22)'
+          };
+        case 'CASE_WHEN':
+        case 'CASE_THEN':
+          return {
+            fill: `rgba(236, 72, 153, ${(0.06 + boost).toFixed(2)})`,
+            stroke: 'rgba(236, 72, 153, 0.7)',
+            headerFill: 'rgba(236, 72, 153, 0.22)'
+          };
+        case 'FROM':
+        default:
+          return {
+            fill: `rgba(20, 184, 166, ${(0.06 + boost).toFixed(2)})`,
+            stroke: 'rgba(20, 184, 166, 0.7)',
+            headerFill: 'rgba(20, 184, 166, 0.22)'
+          };
+      }
+    }
+    return {
+      fill: `rgba(168, 85, 247, ${(0.06 + boost).toFixed(2)})`,
+      stroke: 'rgba(168, 85, 247, 0.65)',
+      headerFill: 'rgba(168, 85, 247, 0.2)'
+    };
   }
 
   /**
@@ -692,18 +1013,58 @@ export class DbeQueryVisualizer {
     const allWheres = this.parsedResult.whereConditions || [];
 
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    let clipDefsSvg = '';
+    let scopeBoxesSvg = '';
     let cardsSvg = '';
     const colYMap = new Map();
+    // 日本語コメント: SVGテキストのカード幅はみ出し防止用トリミングヘルパー
+    const truncateSvgText = (text, maxChars) => {
+      const str = String(text ?? '');
+      if (str.length <= maxChars) return str;
+      return `${str.slice(0, Math.max(1, maxChars - 3))}...`;
+    };
+    // 日本語コメント: alias -> table.id のフォールバック逆引きマップ
+    const aliasToId = new Map();
+    tables.forEach(t => {
+      const aKey = (t.alias || '').toLowerCase();
+      if (!aliasToId.has(aKey)) aliasToId.set(aKey, t.id);
+    });
 
-    tables.forEach(table => {
-      const aliasKey = table.alias.toLowerCase();
-      const pos = this.nodePositions.get(aliasKey) || { x: 60, y: 60, width: 280, height: 240 };
+    // 日本語コメント: スコープコンテナボックス（WITH句 CTE・ネストサブクエリ）を depth 昇順（親→子）でSVG描画
+    const scopes = this.parsedResult.scopes || [];
+    const scopeDepthMap = this.getScopeDepthMap(scopes);
+    const sortedScopes = scopes.slice().sort((a, b) => (scopeDepthMap.get(a.id) || 0) - (scopeDepthMap.get(b.id) || 0));
+    sortedScopes.forEach(scope => {
+      const sPos = this.scopePositions.get(scope.id);
+      if (!sPos) return;
+      minX = Math.min(minX, sPos.x);
+      minY = Math.min(minY, sPos.y);
+      maxX = Math.max(maxX, sPos.x + sPos.width);
+      maxY = Math.max(maxY, sPos.y + sPos.height);
+
+      const headerH = SCOPE_LAYOUT.HEADER_HEIGHT;
+      const depth = scopeDepthMap.get(scope.id) || 0;
+      const scopeStyle = this.getScopeSvgStyle(scope, depth);
+      const scopeTitle = this.escapeXml(this.formatScopeTitle(scope));
+      scopeBoxesSvg += `<g>`;
+      scopeBoxesSvg += `<rect x="${sPos.x}" y="${sPos.y}" width="${sPos.width}" height="${sPos.height}" rx="10" fill="${scopeStyle.fill}" stroke="${scopeStyle.stroke}" stroke-width="1.5" stroke-dasharray="6 4"/>`;
+      scopeBoxesSvg += `<path d="M ${sPos.x} ${sPos.y + 10} Q ${sPos.x} ${sPos.y} ${sPos.x + 10} ${sPos.y} L ${sPos.x + sPos.width - 10} ${sPos.y} Q ${sPos.x + sPos.width} ${sPos.y} ${sPos.x + sPos.width} ${sPos.y + 10} L ${sPos.x + sPos.width} ${sPos.y + headerH} L ${sPos.x} ${sPos.y + headerH} Z" fill="${scopeStyle.headerFill}"/>`;
+      scopeBoxesSvg += `<text x="${sPos.x + 14}" y="${sPos.y + 24}" fill="${colors.tableName}" font-size="12" font-weight="bold" font-family="system-ui, sans-serif">${scopeTitle}</text>`;
+      scopeBoxesSvg += `</g>`;
+    });
+
+    tables.forEach((table, tIdx) => {
+      const nodeId = table.id;
+      const aliasKey = (table.alias || '').toLowerCase();
+      const pos = this.nodePositions.get(nodeId) || { x: 60, y: 60, width: 280, height: 240 };
       const cardW = pos.width || 280;
       const columns = table.columns || [];
-      const isFolded = Boolean(this.foldedNodes.get(aliasKey));
+      const isFolded = Boolean(this.foldedNodes.get(nodeId));
       const visibleCols = (isFolded && columns.length > maxFoldCol) ? columns.slice(0, maxFoldCol) : columns;
       const hasMore = isFolded && columns.length > maxFoldCol;
-      const tableWheres = allWheres.filter(w => (w.targetAlias || '').toLowerCase() === aliasKey);
+      const tableWheres = allWheres.filter(w =>
+        w.targetTableId ? w.targetTableId === nodeId : (w.targetAlias || '').toLowerCase() === aliasKey
+      );
 
       const headerH = table.logicalName ? 46 : 34;
       const rowH = 24;
@@ -716,26 +1077,37 @@ export class DbeQueryVisualizer {
       maxX = Math.max(maxX, pos.x + cardW);
       maxY = Math.max(maxY, pos.y + cardH);
 
-      const titleStr = this.escapeXml(`${table.alias} (${table.name})`);
-      const logicalStr = table.logicalName ? this.escapeXml(table.logicalName) : '';
+      // 日本語コメント: カード幅(280px)からはみ出さないよう clipPath と文字数トリミングを併用
+      const clipHeaderId = `qv-clip-hdr-${tIdx}`;
+      const clipColId = `qv-clip-col-${tIdx}`;
+      const clipWhereId = `qv-clip-wh-${tIdx}`;
+      clipDefsSvg += `<clipPath id="${clipHeaderId}"><rect x="8" y="0" width="${cardW - 16}" height="${headerH}"/></clipPath>`;
+      clipDefsSvg += `<clipPath id="${clipColId}"><rect x="8" y="0" width="${cardW - 64}" height="${cardH}"/></clipPath>`;
+      clipDefsSvg += `<clipPath id="${clipWhereId}"><rect x="8" y="0" width="${cardW - 16}" height="${cardH}"/></clipPath>`;
+
+      const titleStr = this.escapeXml(truncateSvgText(`${table.alias} (${table.name})`, 34));
+      const logicalStr = table.logicalName ? this.escapeXml(truncateSvgText(table.logicalName, 36)) : '';
 
       cardsSvg += `<g transform="translate(${pos.x}, ${pos.y})">`;
       cardsSvg += `<rect width="${cardW}" height="${cardH}" rx="6" fill="${colors.cardBg}" stroke="${colors.cardBorder}" stroke-width="1.5"/>`;
       cardsSvg += `<path d="M 0 6 Q 0 0 6 0 L ${cardW - 6} 0 Q ${cardW} 0 ${cardW} 6 L ${cardW} ${headerH} L 0 ${headerH} Z" fill="${colors.headerBg}"/>`;
+      cardsSvg += `<g clip-path="url(#${clipHeaderId})">`;
       cardsSvg += `<text x="12" y="21" fill="${colors.tableName}" font-size="12" font-weight="bold" font-family="system-ui, sans-serif">${titleStr}</text>`;
       if (logicalStr) {
         cardsSvg += `<text x="12" y="37" fill="${colors.logicalText}" font-size="10" font-family="system-ui, sans-serif">${logicalStr}</text>`;
       }
+      cardsSvg += `</g>`;
 
       const aliasColY = new Map();
       visibleCols.forEach((col, cIdx) => {
         const cy = headerH + 6 + cIdx * rowH;
         aliasColY.set((col.name || '').toLowerCase(), pos.y + cy + 10);
-        const iconText = `${col.isSelect ? '✅' : ''}${col.isJoin ? '🔗' : ''}${col.isWhere ? '🔍' : ''}`;
+        const iconText = `${col.isSelect ? '✅' : ''}${col.isJoin ? '🔗' : ''}${col.isWhere ? '🔍' : ''}${col.isCaseRef ? '🔀' : ''}`;
+        const colLabelStr = truncateSvgText((col.isPk ? '🔑 ' : '• ') + col.name, 28);
         cardsSvg += `<rect x="6" y="${cy}" width="${cardW - 12}" height="20" rx="3" fill="${colors.colBg}" stroke="${colors.colBorder}" stroke-width="0.8"/>`;
-        cardsSvg += `<text x="12" y="${cy + 14}" fill="${colors.colText}" font-size="11" font-family="monospace">${this.escapeXml((col.isPk ? '🔑 ' : '• ') + col.name)}</text>`;
+        cardsSvg += `<g clip-path="url(#${clipColId})"><text x="12" y="${cy + 14}" fill="${colors.colText}" font-size="11" font-family="monospace">${this.escapeXml(colLabelStr)}</text></g>`;
         if (iconText) {
-          cardsSvg += `<text x="${cardW - 12}" y="${cy + 14}" text-anchor="end" font-size="10">${iconText}</text>`;
+          cardsSvg += `<text x="${cardW - 10}" y="${cy + 14}" text-anchor="end" font-size="10">${iconText}</text>`;
         }
       });
       if (hasMore) {
@@ -743,14 +1115,15 @@ export class DbeQueryVisualizer {
         aliasColY.set('__more__', pos.y + my + 10);
         cardsSvg += `<text x="${cardW / 2}" y="${my + 15}" text-anchor="middle" fill="${colors.logicalText}" font-size="10" font-style="italic" font-family="system-ui, sans-serif">... (+${columns.length - maxFoldCol})</text>`;
       }
-      colYMap.set(aliasKey, { pos, cardW, cardH, aliasColY });
+      colYMap.set(nodeId, { pos, cardW, cardH, aliasColY });
 
       if (tableWheres.length > 0) {
         const wyStart = headerH + 10 + visibleCols.length * rowH + moreH;
         tableWheres.forEach((w, wIdx) => {
           const wy = wyStart + wIdx * 24;
+          const whereStr = truncateSvgText('🔍 ' + w.condition, 36);
           cardsSvg += `<rect x="6" y="${wy}" width="${cardW - 12}" height="20" rx="4" fill="${colors.whereBg}" stroke="${colors.whereBorder}" stroke-width="0.9"/>`;
-          cardsSvg += `<text x="12" y="${wy + 14}" fill="${colors.whereText}" font-size="10" font-family="monospace">${this.escapeXml('🔍 ' + w.condition)}</text>`;
+          cardsSvg += `<g clip-path="url(#${clipWhereId})"><text x="12" y="${wy + 14}" fill="${colors.whereText}" font-size="10" font-family="monospace">${this.escapeXml(whereStr)}</text></g>`;
         });
       }
       cardsSvg += `</g>`;
@@ -759,43 +1132,33 @@ export class DbeQueryVisualizer {
     let linksSvg = '';
     const joins = this.parsedResult.joins || [];
     joins.forEach(join => {
-      const leftInfo = colYMap.get((join.leftTableAlias || '').toLowerCase());
-      const rightInfo = colYMap.get((join.rightTableAlias || '').toLowerCase());
+      let leftInfo = null;
+      if (join.sourceScopeId && this.scopePositions.has(join.sourceScopeId)) {
+        const sPos = this.scopePositions.get(join.sourceScopeId);
+        leftInfo = { pos: sPos, cardW: sPos.width, cardH: sPos.height, aliasColY: new Map() };
+      } else {
+        const leftKey = join.leftTableId || aliasToId.get((join.leftTableAlias || '').toLowerCase());
+        leftInfo = leftKey ? colYMap.get(leftKey) : null;
+      }
+      const rightKey = join.rightTableId || aliasToId.get((join.rightTableAlias || '').toLowerCase());
+      const rightInfo = rightKey ? colYMap.get(rightKey) : null;
       if (!leftInfo || !rightInfo) return;
 
-      const y1 = (join.leftColumn && leftInfo.aliasColY.get(join.leftColumn.toLowerCase()))
+      const y1 = (!join.sourceScopeId && join.leftColumn && leftInfo.aliasColY.get(join.leftColumn.toLowerCase()))
         || leftInfo.aliasColY.get('__more__')
         || (leftInfo.pos.y + leftInfo.cardH / 2);
       const y2 = (join.rightColumn && rightInfo.aliasColY.get(join.rightColumn.toLowerCase()))
         || rightInfo.aliasColY.get('__more__')
         || (rightInfo.pos.y + rightInfo.cardH / 2);
 
-      const leftRightEdge = leftInfo.pos.x + leftInfo.cardW;
-      const rightRightEdge = rightInfo.pos.x + rightInfo.cardW;
-      let x1, x2, cp1X, cp2X;
-      if (leftRightEdge <= rightInfo.pos.x) {
-        x1 = leftRightEdge + 8;
-        x2 = rightInfo.pos.x - 8;
-        const offset = Math.max(40, Math.min(120, Math.abs(x2 - x1) / 2));
-        cp1X = x1 + offset;
-        cp2X = x2 - offset;
-      } else if (rightRightEdge <= leftInfo.pos.x) {
-        x1 = leftInfo.pos.x - 8;
-        x2 = rightRightEdge + 8;
-        const offset = Math.max(40, Math.min(120, Math.abs(x2 - x1) / 2));
-        cp1X = x1 - offset;
-        cp2X = x2 + offset;
-      } else {
-        x1 = leftInfo.pos.x - 8;
-        x2 = rightInfo.pos.x - 8;
-        const offset = Math.max(50, Math.min(100, Math.abs(y2 - y1) * 0.4 + 40));
-        cp1X = x1 - offset;
-        cp2X = x2 - offset;
-      }
-
-      const pathD = `M ${x1} ${y1} C ${cp1X} ${y1}, ${cp2X} ${y2}, ${x2} ${y2}`;
-      const midX = 0.125 * x1 + 0.375 * cp1X + 0.375 * cp2X + 0.125 * x2;
-      const midY = (y1 + y2) / 2;
+      // 日本語コメント: 共通純粋関数 computeLinkGeometry を用いてベジェ曲線・制御点・中点を算出
+      const geom = computeLinkGeometry(
+        { x: leftInfo.pos.x, y: leftInfo.pos.y, width: leftInfo.cardW, height: leftInfo.cardH },
+        { x: rightInfo.pos.x, y: rightInfo.pos.y, width: rightInfo.cardW, height: rightInfo.cardH },
+        y1,
+        y2
+      );
+      const { x1, x2, pathData, midX, midY } = geom;
 
       const strokeColor = join.isPipeline ? colors.pipelineLine : (join.isSubqueryRef || join.isOracleOuter || join.isImplicit) ? colors.implicitLine : colors.joinLine;
       const dashAttr = (!join.isPipeline && (join.isSubqueryRef || join.isOracleOuter || join.isImplicit)) ? ' stroke-dasharray="5 3"' : '';
@@ -810,7 +1173,7 @@ export class DbeQueryVisualizer {
       maxY = Math.max(maxY, y1 + 20, y2 + 20, midY + 20);
 
       linksSvg += `<g>`;
-      linksSvg += `<path d="${pathD}" fill="none" stroke="${strokeColor}" stroke-width="2"${dashAttr}/>`;
+      linksSvg += `<path d="${pathData}" fill="none" stroke="${strokeColor}" stroke-width="2"${dashAttr}/>`;
       linksSvg += `<circle cx="${x1}" cy="${y1}" r="8" fill="#2196f3"/><text x="${x1}" y="${y1 + 3.5}" fill="#ffffff" font-size="9" font-weight="bold" text-anchor="middle" font-family="system-ui, sans-serif">L</text>`;
       linksSvg += `<circle cx="${x2}" cy="${y2}" r="8" fill="#d97706"/><text x="${x2}" y="${y2 + 3.5}" fill="#ffffff" font-size="9" font-weight="bold" text-anchor="middle" font-family="system-ui, sans-serif">R</text>`;
       linksSvg += `<rect x="${midX - badgeW / 2}" y="${midY - 11}" width="${badgeW}" height="22" rx="5" fill="${colors.badgeBg}" stroke="${strokeColor}" stroke-width="1.2"/>`;
@@ -826,7 +1189,9 @@ export class DbeQueryVisualizer {
 
     return `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="${vx} ${vy} ${vw} ${vh}" width="${vw}" height="${vh}">
+  <defs>${clipDefsSvg}</defs>
   <rect x="${vx}" y="${vy}" width="${vw}" height="${vh}" fill="${colors.bg}"/>
+  <g id="scopesLayer">${scopeBoxesSvg}</g>
   <g id="cardsLayer">${cardsSvg}</g>
   <g id="linksLayer">${linksSvg}</g>
 </svg>`;
@@ -923,6 +1288,55 @@ export class DbeQueryVisualizer {
     img.src = url;
   }
 
+  /**
+   * 日本語コメント: caseInfo から左パネル用の階層型CASE分岐構造ツリーHTMLを再帰生成
+   * @param {Object} caseInfo
+   * @param {number} [depth=0]
+   * @returns {string}
+   */
+  renderCaseTreeHtml(caseInfo, depth = 0) {
+    if (!caseInfo || !Array.isArray(caseInfo.branches)) return '';
+    const subjectHtml = caseInfo.subjectText
+      ? `<div class="qv-case-subject">CASE ${escapeHtml(caseInfo.subjectText)}</div>`
+      : '';
+
+    const branchesHtml = caseInfo.branches.map(b => {
+      const subBadgesHtml = (Array.isArray(b.subqueryScopeIds) && b.subqueryScopeIds.length > 0)
+        ? b.subqueryScopeIds.map(sId => `<span class="qv-case-sub-badge">${escapeHtml(t('queryVis.caseSubqueryBadge', { id: sId }))}</span>`).join('')
+        : '';
+      const nestedHtml = b.nestedCase
+        ? `<div class="qv-case-nested"><div class="qv-case-nest-label">↳ ${escapeHtml(t('queryVis.caseNestLabel'))}</div>${this.renderCaseTreeHtml(b.nestedCase, depth + 1)}</div>`
+        : '';
+
+      if (b.type === 'WHEN') {
+        return `
+          <div class="qv-case-branch">
+            <div class="qv-case-branch-line">
+              <span class="qv-case-kw is-when">WHEN</span>
+              <code>${escapeHtml(b.condText || '')}</code>
+              <span class="qv-case-kw is-then">THEN</span>
+              <code>${escapeHtml(b.resultText || '')}</code>
+              ${subBadgesHtml}
+            </div>
+            ${nestedHtml}
+          </div>
+        `;
+      }
+      return `
+        <div class="qv-case-branch">
+          <div class="qv-case-branch-line">
+            <span class="qv-case-kw is-else">ELSE</span>
+            <code>${escapeHtml(b.resultText || '')}</code>
+            ${subBadgesHtml}
+          </div>
+          ${nestedHtml}
+        </div>
+      `;
+    }).join('');
+
+    return `${subjectHtml}${branchesHtml}`;
+  }
+
   renderPanelContent() {
     const container = this.element.querySelector('#qvPanelContent');
     if (!container || !this.parsedResult) return;
@@ -954,36 +1368,103 @@ export class DbeQueryVisualizer {
           </thead>
           <tbody>
             ${cols.map((c, idx) => {
-              const key = `${(c.tableAlias || '').toLowerCase()}.${(c.columnName || '').toLowerCase()}`;
+              const nodeKey = c.tableId || (c.tableAlias || '').toLowerCase();
+              const key = `${nodeKey}::${(c.columnName || '').toLowerCase()}::${idx}`;
               const isHl = this.highlightedSelectKey === key;
-              const exists = this.checkColumnExists(c.tableAlias, c.columnName);
-              return `
-                <tr class="qv-clickable-row ${isHl ? 'is-highlighted' : ''}" data-sel-idx="${idx}" data-sel-key="${escapeHtml(key)}" data-alias="${escapeHtml((c.tableAlias || '').toLowerCase())}">
+              const exists = this.checkColumnExists(c.tableId || c.tableAlias, c.columnName);
+              const caseKey = `select-${idx}`;
+              const isCaseExpanded = Boolean(c.caseInfo && this.expandedCaseKeys.has(caseKey));
+              const caseBadgeHtml = c.caseInfo
+                ? `<span class="qv-case-badge" data-case-toggle="${caseKey}" title="${escapeHtml(t('queryVis.caseBadgeTip'))}">${escapeHtml(t('queryVis.caseBadge', { count: c.caseInfo.branchCount }))}</span>`
+                : '';
+              const mainRowHtml = `
+                <tr class="qv-clickable-row ${isHl ? 'is-highlighted' : ''}" data-sel-idx="${idx}" data-sel-key="${escapeHtml(key)}" data-node-id="${escapeHtml(c.tableId || '')}" data-alias="${escapeHtml((c.tableAlias || '').toLowerCase())}">
                   <td><span class="qv-badge qv-badge-pk">${escapeHtml(c.tableAlias || '-')}</span></td>
                   <td>
                     <code>${escapeHtml(c.columnName)}</code>
+                    ${caseBadgeHtml}
                     ${!exists ? `<span class="qv-warn-badge">⚠️ ${t('queryVis.warnNotFound')}</span>` : ''}
                   </td>
                   <td>${c.alias && c.alias !== c.columnName ? `<span style="color:#4ec9b0;">${escapeHtml(c.alias)}</span>` : '-'}</td>
                 </tr>
               `;
+              const treeRowHtml = isCaseExpanded
+                ? `<tr class="qv-case-tree-row" data-case-sel-idx="${idx}"><td colspan="3"><div class="qv-case-tree">${this.renderCaseTreeHtml(c.caseInfo)}</div></td></tr>`
+                : '';
+              return mainRowHtml + treeRowHtml;
             }).join('')}
           </tbody>
         </table>
       `;
 
+      // 日本語コメント: CASE バッジクリックで分岐構造ツリーをアコーディオン開閉
+      container.querySelectorAll('[data-case-toggle]').forEach(badge => {
+        badge.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const cKey = badge.getAttribute('data-case-toggle');
+          if (!cKey) return;
+          if (this.expandedCaseKeys.has(cKey)) {
+            this.expandedCaseKeys.delete(cKey);
+          } else {
+            this.expandedCaseKeys.add(cKey);
+          }
+          this.renderPanelContent();
+        });
+      });
+
+      const activateSelectItem = (idx, key, nodeId, alias) => {
+        const colItem = cols[idx];
+        const nextKey = (this.highlightedSelectKey === key) ? null : key;
+        this.highlightedSelectKey = nextKey;
+        this.highlightedJoinIndex = null;
+        this.highlightedWhereIndex = null;
+
+        if (!nextKey) {
+          this.highlightedTargets = [];
+          this.highlightedScopeIds = [];
+        } else if (colItem && colItem.caseInfo) {
+          // CASE式を含む場合は全参照テーブル・カラムと内包サブクエリを一括ハイライト
+          this.highlightedTargets = (colItem.caseInfo.referencedColumns || []).map(r => ({
+            nodeKey: r.tableId || (r.tableAlias || '').toLowerCase(),
+            columnName: r.columnName
+          }));
+          this.highlightedScopeIds = [...(colItem.caseInfo.subqueryScopeIds || [])];
+        } else if (colItem && Array.isArray(colItem.referencedColumns) && colItem.referencedColumns.length > 0) {
+          this.highlightedTargets = colItem.referencedColumns.map(r => ({
+            nodeKey: r.tableId || (r.tableAlias || '').toLowerCase(),
+            columnName: r.columnName
+          }));
+          this.highlightedScopeIds = [];
+        } else {
+          this.highlightedTargets = [];
+          this.highlightedScopeIds = [];
+        }
+
+        this.renderPanelContent();
+        this.applyCanvasHighlights();
+        if (nextKey) {
+          this.focusOnTargetsOrScopes(this.highlightedTargets, this.highlightedScopeIds, nodeId, alias);
+        }
+      };
+
       container.querySelectorAll('tr[data-sel-key]').forEach(row => {
         row.addEventListener('click', () => {
+          const idx = parseInt(row.getAttribute('data-sel-idx'), 10);
           const key = row.getAttribute('data-sel-key');
+          const nodeId = row.getAttribute('data-node-id');
           const alias = row.getAttribute('data-alias');
-          this.highlightedSelectKey = (this.highlightedSelectKey === key) ? null : key;
-          this.highlightedJoinIndex = null;
-          this.highlightedWhereIndex = null;
-          this.renderPanelContent();
-          this.applyCanvasHighlights();
-          if (this.highlightedSelectKey && alias) {
-            this.focusCanvasOnAlias(alias);
-          }
+          activateSelectItem(idx, key, nodeId, alias);
+        });
+      });
+
+      container.querySelectorAll('tr[data-case-sel-idx]').forEach(treeRow => {
+        treeRow.addEventListener('click', () => {
+          const idx = parseInt(treeRow.getAttribute('data-case-sel-idx'), 10);
+          const colItem = cols[idx];
+          if (!colItem) return;
+          const nodeKey = colItem.tableId || (colItem.tableAlias || '').toLowerCase();
+          const key = `${nodeKey}::${(colItem.columnName || '').toLowerCase()}::${idx}`;
+          activateSelectItem(idx, key, colItem.tableId || '', (colItem.tableAlias || '').toLowerCase());
         });
       });
     } else if (this.activeTab === 'joins') {
@@ -1004,7 +1485,7 @@ export class DbeQueryVisualizer {
           <tbody>
             ${joins.map((j, idx) => {
               const isHl = this.highlightedJoinIndex === idx;
-              const hasIdx = j.isPipeline || j.isSubqueryRef ? true : this.checkColumnIndex(j.rightTableAlias, j.rightColumn);
+              const hasIdx = j.isPipeline || j.isSubqueryRef ? true : this.checkColumnIndex(j.rightTableId || j.rightTableAlias, j.rightColumn);
               return `
                 <tr class="qv-clickable-row ${isHl ? 'is-highlighted' : ''}" data-join-idx="${idx}">
                   <td><strong>${escapeHtml(j.leftTableAlias || '?')}</strong> ➔ <strong>${escapeHtml(j.rightTableAlias || '?')}</strong></td>
@@ -1029,12 +1510,20 @@ export class DbeQueryVisualizer {
           const idx = parseInt(row.getAttribute('data-join-idx'), 10);
           this.highlightedJoinIndex = (this.highlightedJoinIndex === idx) ? null : idx;
           this.highlightedSelectKey = null;
+          this.highlightedTargets = [];
+          this.highlightedScopeIds = [];
           this.highlightedWhereIndex = null;
           this.renderPanelContent();
           this.applyCanvasHighlights();
           if (this.highlightedJoinIndex !== null) {
             const j = joins[idx];
-            if (j) this.focusCanvasOnAlias(j.leftTableAlias || j.rightTableAlias);
+            if (j) {
+              if (j.leftTableId || j.rightTableId) {
+                this.focusCanvasOnNode(j.leftTableId || j.rightTableId);
+              } else {
+                this.focusCanvasOnAlias(j.leftTableAlias || j.rightTableAlias);
+              }
+            }
           }
         });
       });
@@ -1056,38 +1545,108 @@ export class DbeQueryVisualizer {
             ${wheres.map((w, idx) => {
               const isHl = this.highlightedWhereIndex === idx;
               let hasIdx = true;
-              if (w.targetAlias && !['GLOBAL', 'HAVING'].includes(w.targetAlias.toUpperCase()) && w.condition) {
-                const colMatch = w.condition.match(/(?:[a-zA-Z0-9_$]+\.)?([a-zA-Z0-9_$]+)\s*(?:=|<>|!=|>|<|>=|<=|\bIN\b|\bLIKE\b)/i);
-                if (colMatch && colMatch[1]) {
-                  hasIdx = this.checkColumnIndex(w.targetAlias, colMatch[1]);
+              if (w.targetAlias && !['GLOBAL', 'HAVING'].includes(w.targetAlias.toUpperCase())) {
+                const targetRef = Array.isArray(w.referencedColumns)
+                  ? w.referencedColumns.find(r => r.columnName && (!w.targetTableId || r.tableId === w.targetTableId))
+                  : null;
+                if (targetRef) {
+                  hasIdx = this.checkColumnIndex(w.targetTableId || w.targetAlias, targetRef.columnName);
+                } else if (w.condition) {
+                  const colMatch = w.condition.match(/(?:[a-zA-Z0-9_$]+\.)?([a-zA-Z0-9_$]+)\s*(?:=|<>|!=|>|<|>=|<=|\bIN\b|\bLIKE\b)/i);
+                  if (colMatch && colMatch[1]) {
+                    hasIdx = this.checkColumnIndex(w.targetTableId || w.targetAlias, colMatch[1]);
+                  }
                 }
               }
-              return `
-                <tr class="qv-clickable-row ${isHl ? 'is-highlighted' : ''}" data-where-idx="${idx}" data-alias="${escapeHtml((w.targetAlias || '').toLowerCase())}">
+              const caseKey = `where-${idx}`;
+              const isCaseExpanded = Boolean(w.caseInfo && this.expandedCaseKeys.has(caseKey));
+              const caseBadgeHtml = w.caseInfo
+                ? `<span class="qv-case-badge" data-case-toggle="${caseKey}" title="${escapeHtml(t('queryVis.caseBadgeTip'))}">${escapeHtml(t('queryVis.caseBadge', { count: w.caseInfo.branchCount }))}</span>`
+                : '';
+              const mainRowHtml = `
+                <tr class="qv-clickable-row ${isHl ? 'is-highlighted' : ''}" data-where-idx="${idx}" data-node-id="${escapeHtml(w.targetTableId || '')}" data-alias="${escapeHtml((w.targetAlias || '').toLowerCase())}">
                   <td><span class="qv-badge qv-badge-pk">${escapeHtml(w.targetAlias)}</span></td>
                   <td style="font-family: var(--font-mono); font-size:0.72rem;">
                     ${escapeHtml(w.condition)}
+                    ${caseBadgeHtml}
                     ${!hasIdx ? `<span class="qv-warn-badge">⚠️ ${t('queryVis.warnNoIndex')}</span>` : ''}
                   </td>
                 </tr>
               `;
+              const treeRowHtml = isCaseExpanded
+                ? `<tr class="qv-case-tree-row" data-case-where-idx="${idx}"><td colspan="2"><div class="qv-case-tree">${this.renderCaseTreeHtml(w.caseInfo)}</div></td></tr>`
+                : '';
+              return mainRowHtml + treeRowHtml;
             }).join('')}
           </tbody>
         </table>
       `;
 
+      // 日本語コメント: CASE バッジクリックで分岐構造ツリーをアコーディオン開閉
+      container.querySelectorAll('[data-case-toggle]').forEach(badge => {
+        badge.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const cKey = badge.getAttribute('data-case-toggle');
+          if (!cKey) return;
+          if (this.expandedCaseKeys.has(cKey)) {
+            this.expandedCaseKeys.delete(cKey);
+          } else {
+            this.expandedCaseKeys.add(cKey);
+          }
+          this.renderPanelContent();
+        });
+      });
+
+      const activateWhereItem = (idx, nodeId, alias) => {
+        const wItem = wheres[idx];
+        const nextIdx = (this.highlightedWhereIndex === idx) ? null : idx;
+        this.highlightedWhereIndex = nextIdx;
+        this.highlightedSelectKey = null;
+        this.highlightedJoinIndex = null;
+
+        if (nextIdx === null) {
+          this.highlightedTargets = [];
+          this.highlightedScopeIds = [];
+        } else if (wItem && wItem.caseInfo) {
+          // CASE式を含むWHERE条件の場合は関連テーブル・カラムと内包サブクエリを一括ハイライト
+          this.highlightedTargets = (wItem.caseInfo.referencedColumns || []).map(r => ({
+            nodeKey: r.tableId || (r.tableAlias || '').toLowerCase(),
+            columnName: r.columnName
+          }));
+          this.highlightedScopeIds = [...(wItem.caseInfo.subqueryScopeIds || [])];
+        } else if (wItem && Array.isArray(wItem.referencedColumns) && wItem.referencedColumns.length > 0) {
+          this.highlightedTargets = wItem.referencedColumns.map(r => ({
+            nodeKey: r.tableId || (r.tableAlias || '').toLowerCase(),
+            columnName: r.columnName
+          }));
+          this.highlightedScopeIds = [];
+        } else {
+          this.highlightedTargets = [];
+          this.highlightedScopeIds = [];
+        }
+
+        this.renderPanelContent();
+        this.applyCanvasHighlights();
+        if (nextIdx !== null) {
+          this.focusOnTargetsOrScopes(this.highlightedTargets, this.highlightedScopeIds, nodeId, alias);
+        }
+      };
+
       container.querySelectorAll('tr[data-where-idx]').forEach(row => {
         row.addEventListener('click', () => {
           const idx = parseInt(row.getAttribute('data-where-idx'), 10);
+          const nodeId = row.getAttribute('data-node-id');
           const alias = row.getAttribute('data-alias');
-          this.highlightedWhereIndex = (this.highlightedWhereIndex === idx) ? null : idx;
-          this.highlightedSelectKey = null;
-          this.highlightedJoinIndex = null;
-          this.renderPanelContent();
-          this.applyCanvasHighlights();
-          if (this.highlightedWhereIndex !== null && alias && alias !== 'global' && alias !== 'having') {
-            this.focusCanvasOnAlias(alias);
-          }
+          activateWhereItem(idx, nodeId, alias);
+        });
+      });
+
+      container.querySelectorAll('tr[data-case-where-idx]').forEach(treeRow => {
+        treeRow.addEventListener('click', () => {
+          const idx = parseInt(treeRow.getAttribute('data-case-where-idx'), 10);
+          const wItem = wheres[idx];
+          if (!wItem) return;
+          activateWhereItem(idx, wItem.targetTableId || '', (wItem.targetAlias || '').toLowerCase());
         });
       });
     }
@@ -1116,21 +1675,23 @@ export class DbeQueryVisualizer {
       : columns;
 
     const rowsHtml = visibleCols.map(col => {
-      const hasUsage = col.isSelect || col.isJoin || col.isWhere;
+      const hasUsage = col.isSelect || col.isJoin || col.isWhere || col.isCaseRef || col.isOtherUsed;
       const colLabel = col.logicalName || col.note || '';
+      const typeHtml = col.type ? `<span class="qv-field-type">${escapeHtml(col.type)}</span>` : '';
       return `
         <div class="qv-field-row ${hasUsage ? 'is-active-col' : ''}" data-field="${(col.name || '').toLowerCase()}">
           <div class="qv-field-left">
             <span class="qv-field-marker">${col.isPk ? '🔑' : '•'}</span>
-            <span class="qv-field-name" title="${col.name}">${col.name}</span>
-            ${colLabel ? `<span class="qv-field-note" title="${colLabel}">(${colLabel})</span>` : ''}
+            <span class="qv-field-name" title="${escapeHtml(col.name)}">${escapeHtml(col.name)}</span>
+            ${colLabel ? `<span class="qv-field-note" title="${escapeHtml(colLabel)}">(${escapeHtml(colLabel)})</span>` : ''}
           </div>
           <div class="qv-field-right">
-            <span class="qv-field-type">${col.type || ''}</span>
+            ${typeHtml}
             <div class="qv-field-icons">
               ${col.isSelect ? `<span class="qv-col-icon sel" title="${t('queryVis.iconSelectTip')}">✅</span>` : ''}
               ${col.isJoin ? `<span class="qv-col-icon jn" title="${t('queryVis.iconJoinTip')}">🔗</span>` : ''}
               ${col.isWhere ? `<span class="qv-col-icon wh" title="${t('queryVis.iconWhereTip')}">🔍</span>` : ''}
+              ${col.isCaseRef ? `<span class="qv-col-icon cs" title="${t('queryVis.iconCaseTip')}">🔀</span>` : ''}
             </div>
           </div>
         </div>
@@ -1145,79 +1706,389 @@ export class DbeQueryVisualizer {
   }
 
   /**
-   * 日本語コメント: JOIN・CTE・サブクエリ依存関係に基づく階層型トポロジカル自動配置座標を計算 (v1準拠)
+   * 日本語コメント: テーブルカードの表示高さ・幅をカラム数・折りたたみ・WHERE数から動的に推定
+   * @param {Object} table
+   * @param {Array} allWheres
+   * @param {number} maxFoldCol
+   * @returns {{width: number, height: number}}
    */
-  computeTopologicalPositions(tables, joins) {
-    const layers = new Map();
-    const inDegree = new Map();
+  estimateCardDimensions(table, allWheres = [], maxFoldCol = 10) {
+    const width = 280;
+    const columns = table.columns || [];
+    const isFolded = Boolean(this.foldedNodes.get(table.id));
+    const visibleCols = (isFolded && columns.length > maxFoldCol) ? columns.slice(0, maxFoldCol) : columns;
+    const hasMore = isFolded && columns.length > maxFoldCol;
+    const aliasKey = (table.alias || '').toLowerCase();
+    const tableWheres = allWheres.filter(w =>
+      w.targetTableId ? w.targetTableId === table.id : (w.targetAlias || '').toLowerCase() === aliasKey
+    );
 
-    tables.forEach(t => {
-      const a = t.alias.toLowerCase();
-      layers.set(a, 0);
-      inDegree.set(a, 0);
-    });
+    const headerH = table.logicalName ? 50 : 38;
+    const rowH = 27;
+    const moreH = hasMore ? 28 : 0;
+    const whereH = tableWheres.length > 0 ? 16 + tableWheres.length * 28 : 8;
+    const bodyH = columns.length === 0 ? 42 : Math.max(1, visibleCols.length) * rowH;
+    const height = Math.max(120, headerH + 8 + bodyH + moreH + whereH);
 
-    joins.forEach(j => {
-      const left = (j.leftTableAlias || '').toLowerCase();
-      const right = (j.rightTableAlias || '').toLowerCase();
-      if (left && right && left !== right && inDegree.has(right) && inDegree.has(left)) {
-        inDegree.set(right, inDegree.get(right) + 1);
-      }
-    });
-
-    const queue = [];
-    tables.forEach(t => {
-      const a = t.alias.toLowerCase();
-      if (inDegree.get(a) === 0) {
-        queue.push(a);
-      }
-    });
-
-    const visited = new Set();
-    while (queue.length > 0) {
-      const curr = queue.shift();
-      visited.add(curr);
-      const currLayer = layers.get(curr) || 0;
-
-      joins.forEach(j => {
-        const left = (j.leftTableAlias || '').toLowerCase();
-        const right = (j.rightTableAlias || '').toLowerCase();
-        if (left === curr && right && layers.has(right) && !visited.has(right)) {
-          layers.set(right, Math.max(layers.get(right) || 0, currLayer + 1));
-          queue.push(right);
-        }
-      });
-    }
-
-    const layerGroups = new Map();
-    tables.forEach(t => {
-      const a = t.alias.toLowerCase();
-      const l = layers.get(a) || 0;
-      if (!layerGroups.has(l)) layerGroups.set(l, []);
-      layerGroups.get(l).push(a);
-    });
-
-    const posMap = new Map();
-    const startX = 60;
-    const startY = 60;
-    const layerWidth = 420;
-    const rowHeight = 320;
-
-    Array.from(layerGroups.keys()).sort((a, b) => a - b).forEach(l => {
-      const group = layerGroups.get(l);
-      group.forEach((aliasKey, rIdx) => {
-        posMap.set(aliasKey, {
-          x: startX + l * layerWidth,
-          y: startY + rIdx * rowHeight
-        });
-      });
-    });
-
-    return posMap;
+    return { width, height };
   }
 
   /**
-   * キャンバス上にテーブルノードをトポロジカル階層配置し、リレーション線を描画
+   * 日本語コメント: 指定スコープ配下の全テーブルIDと子孫スコープIDを再帰収集
+   * @param {string} rootScopeId
+   * @returns {{nodeIds: string[], descendantScopeIds: string[]}}
+   */
+  collectScopeDescendants(rootScopeId) {
+    const nodeIds = [];
+    const descendantScopeIds = [];
+    const tables = this.parsedResult?.tables || [];
+    const scopes = this.parsedResult?.scopes || [];
+
+    const walk = (sId) => {
+      tables.forEach(t => {
+        if ((t.scopeId || 'main') === sId) {
+          nodeIds.push(t.id);
+        }
+      });
+      scopes.forEach(sc => {
+        if ((sc.parentScopeId || 'main') === sId) {
+          descendantScopeIds.push(sc.id);
+          walk(sc.id);
+        }
+      });
+    };
+    walk(rootScopeId);
+
+    return { nodeIds, descendantScopeIds };
+  }
+
+  /**
+   * 日本語コメント: 内部テーブルのドラッグや折りたたみ開閉後に、スコープコンテナ枠のサイズ・位置を再計算して追従させる
+   * 親スコープが存在する場合はボトムアップで親コンテナ枠も再帰更新します。
+   * @param {string} scopeId
+   */
+  recalculateScopeBounds(scopeId) {
+    if (!scopeId || !this.scopePositions.has(scopeId)) return;
+
+    const tables = this.parsedResult?.tables || [];
+    const scopes = this.parsedResult?.scopes || [];
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+
+    // 直接所属するテーブルカードのバウンディングボックスを合算
+    tables.forEach(t => {
+      if ((t.scopeId || 'main') !== scopeId) return;
+      const pos = this.nodePositions.get(t.id);
+      if (!pos) return;
+      minX = Math.min(minX, pos.x);
+      minY = Math.min(minY, pos.y);
+      maxX = Math.max(maxX, pos.x + (pos.width || 280));
+      maxY = Math.max(maxY, pos.y + (pos.height || 240));
+    });
+
+    // 直接所属する子スコープボックスのバウンディングボックスを合算
+    scopes.forEach(sc => {
+      if ((sc.parentScopeId || 'main') !== scopeId) return;
+      const sPos = this.scopePositions.get(sc.id);
+      if (!sPos) return;
+      minX = Math.min(minX, sPos.x);
+      minY = Math.min(minY, sPos.y);
+      maxX = Math.max(maxX, sPos.x + (sPos.width || 320));
+      maxY = Math.max(maxY, sPos.y + (sPos.height || 260));
+    });
+
+    if (minX === Infinity) return;
+
+    const newX = minX - SCOPE_LAYOUT.PAD_X;
+    const newY = minY - SCOPE_LAYOUT.HEADER_HEIGHT - SCOPE_LAYOUT.PAD_TOP;
+    const newW = (maxX - minX) + SCOPE_LAYOUT.PAD_X * 2;
+    const newH = (maxY - minY) + SCOPE_LAYOUT.HEADER_HEIGHT + SCOPE_LAYOUT.PAD_TOP + SCOPE_LAYOUT.PAD_BOTTOM;
+
+    const curScopePos = this.scopePositions.get(scopeId);
+    curScopePos.x = newX;
+    curScopePos.y = newY;
+    curScopePos.width = newW;
+    curScopePos.height = newH;
+
+    const boxEl = this.element.querySelector(`.qv-scope-box[data-scope-id="${CSS.escape(scopeId)}"]`);
+    if (boxEl) {
+      boxEl.style.left = `${newX}px`;
+      boxEl.style.top = `${newY}px`;
+      boxEl.style.width = `${newW}px`;
+      boxEl.style.height = `${newH}px`;
+    }
+
+    // 親スコープがコンテナとして存在する場合は連鎖的に追従更新
+    if (curScopePos.parentScopeId && this.scopePositions.has(curScopePos.parentScopeId)) {
+      this.recalculateScopeBounds(curScopePos.parentScopeId);
+    }
+  }
+
+  /**
+   * 日本語コメント: 階層型スコープ（WITH句 CTE・ネストサブクエリ対応）のボトムアップ・トポロジカル自動配置を計算
+   * @param {Array} tables
+   * @param {Array} joins
+   * @param {Array} [scopes=[]]
+   * @param {Array} [allWheres=[]]
+   * @param {number} [maxFoldCol=10]
+   * @returns {{nodePositions: Map, scopePositions: Map}}
+   */
+  computeTopologicalPositions(tables, joins, scopes = [], allWheres = [], maxFoldCol = 10) {
+    const nodePosMap = new Map();
+    const scopePosMap = new Map();
+
+    // 1. テーブルごとの推定サイズとエイリアス解決マップを構築
+    const tableDimMap = new Map();
+    const aliasToId = new Map();
+    const tableById = new Map();
+    tables.forEach(t => {
+      tableDimMap.set(t.id, this.estimateCardDimensions(t, allWheres, maxFoldCol));
+      tableById.set(t.id, t);
+      const aKey = (t.alias || '').toLowerCase();
+      if (!aliasToId.has(aKey)) aliasToId.set(aKey, t.id);
+    });
+
+    // 2. スコープ階層マップを構築 ('main' を暗黙ルートとする)
+    const scopeById = new Map();
+    scopes.forEach(sc => scopeById.set(sc.id, sc));
+    const rootScopeId = 'main';
+
+    const childScopesByParent = new Map();
+    const directTablesByScope = new Map();
+    const ensureBucket = (sId) => {
+      if (!childScopesByParent.has(sId)) childScopesByParent.set(sId, []);
+      if (!directTablesByScope.has(sId)) directTablesByScope.set(sId, []);
+    };
+    ensureBucket(rootScopeId);
+    scopes.forEach(sc => ensureBucket(sc.id));
+
+    scopes.forEach(sc => {
+      const pId = (sc.parentScopeId && scopeById.has(sc.parentScopeId)) ? sc.parentScopeId : rootScopeId;
+      ensureBucket(pId);
+      childScopesByParent.get(pId).push(sc);
+    });
+
+    tables.forEach(t => {
+      const sId = (t.scopeId && (t.scopeId === rootScopeId || scopeById.has(t.scopeId))) ? t.scopeId : rootScopeId;
+      ensureBucket(sId);
+      directTablesByScope.get(sId).push(t);
+    });
+
+    // 指定ノードまたはスコープを、対象親スコープ直下のアイテムID（ノードIDまたは子スコープID）へ射影するヘルパー
+    const projectToScopeItem = (targetId, isScopeId, targetScopeId, itemSet) => {
+      if (isScopeId) {
+        let cur = targetId;
+        const guard = new Set();
+        while (cur && !guard.has(cur)) {
+          guard.add(cur);
+          if (itemSet.has(cur)) return cur;
+          const sc = scopeById.get(cur);
+          if (!sc) break;
+          cur = sc.parentScopeId || rootScopeId;
+        }
+        return null;
+      }
+      if (itemSet.has(targetId)) return targetId;
+      const tbl = tableById.get(targetId);
+      if (!tbl) return null;
+      let curScope = tbl.scopeId || rootScopeId;
+      const guard = new Set();
+      while (curScope && curScope !== targetScopeId && !guard.has(curScope)) {
+        guard.add(curScope);
+        if (itemSet.has(curScope)) return curScope;
+        const sc = scopeById.get(curScope);
+        if (!sc) break;
+        curScope = sc.parentScopeId || rootScopeId;
+      }
+      return null;
+    };
+
+    // 各スコープのローカルレイアウト結果 { width, height, relItems: Map<itemId, {relX, relY, width, height, kind}> }
+    const localLayouts = new Map();
+
+    // 3. ボトムアップ（葉から親へ）で各スコープ内のトポロジカル階層とローカル座標を計算
+    const layoutScopeBottomUp = (scopeId) => {
+      const childScopes = childScopesByParent.get(scopeId) || [];
+      childScopes.forEach(cs => layoutScopeBottomUp(cs.id));
+
+      const directTables = directTablesByScope.get(scopeId) || [];
+      const items = [];
+      const itemSet = new Set();
+
+      childScopes.forEach(cs => {
+        const csLayout = localLayouts.get(cs.id) || { width: 320, height: 240 };
+        items.push({ id: cs.id, kind: 'scope', width: csLayout.width, height: csLayout.height });
+        itemSet.add(cs.id);
+      });
+
+      directTables.forEach(t => {
+        const dim = tableDimMap.get(t.id) || { width: 280, height: 220 };
+        items.push({ id: t.id, kind: 'node', width: dim.width, height: dim.height });
+        itemSet.add(t.id);
+      });
+
+      if (items.length === 0) {
+        const minW = scopeId === rootScopeId ? 0 : 320;
+        const minH = scopeId === rootScopeId ? 0 : 140;
+        localLayouts.set(scopeId, { width: minW, height: minH, relItems: new Map() });
+        return;
+      }
+
+      // スコープ内の有効エッジ（重複除去済み）を抽出
+      const adj = new Map();
+      const inDegree = new Map();
+      const layers = new Map();
+      items.forEach(it => {
+        adj.set(it.id, []);
+        inDegree.set(it.id, 0);
+        layers.set(it.id, 0);
+      });
+
+      const edgeSet = new Set();
+      joins.forEach(j => {
+        const leftRawId = j.sourceScopeId
+          ? j.sourceScopeId
+          : (j.leftTableId || aliasToId.get((j.leftTableAlias || '').toLowerCase()) || '');
+        const rightRawId = j.rightTableId || aliasToId.get((j.rightTableAlias || '').toLowerCase()) || '';
+        if (!leftRawId || !rightRawId) return;
+
+        const u = projectToScopeItem(leftRawId, Boolean(j.sourceScopeId), scopeId, itemSet);
+        const v = projectToScopeItem(rightRawId, false, scopeId, itemSet);
+        if (!u || !v || u === v) return;
+
+        const eKey = `${u}::${v}`;
+        if (edgeSet.has(eKey)) return;
+        edgeSet.add(eKey);
+        adj.get(u).push(v);
+        inDegree.set(v, inDegree.get(v) + 1);
+      });
+
+      // 正しい Kahn 法（入次数デクリメント）によるトポロジカル階層決定
+      const queue = [];
+      items.forEach(it => {
+        if (inDegree.get(it.id) === 0) {
+          queue.push(it.id);
+        }
+      });
+
+      const processed = new Set();
+      while (queue.length > 0) {
+        const u = queue.shift();
+        processed.add(u);
+        const uLayer = layers.get(u) || 0;
+        for (const v of adj.get(u) || []) {
+          layers.set(v, Math.max(layers.get(v) || 0, uLayer + 1));
+          const nextDeg = inDegree.get(v) - 1;
+          inDegree.set(v, nextDeg);
+          if (nextDeg === 0) {
+            queue.push(v);
+          }
+        }
+      }
+
+      // 循環エッジが残った場合のフォールバック（無限ループ防止）
+      if (processed.size < items.length) {
+        items.forEach(it => {
+          if (processed.has(it.id)) return;
+          processed.add(it.id);
+          const uLayer = layers.get(it.id) || 0;
+          for (const v of adj.get(it.id) || []) {
+            if (!processed.has(v)) {
+              layers.set(v, Math.max(layers.get(v) || 0, uLayer + 1));
+            }
+          }
+        });
+      }
+
+      // レイヤーごとにグループ化し、動的高さを使って重なりなく縦積み配置
+      const layerGroups = new Map();
+      items.forEach(it => {
+        const l = layers.get(it.id) || 0;
+        if (!layerGroups.has(l)) layerGroups.set(l, []);
+        layerGroups.get(l).push(it);
+      });
+
+      const sortedLayers = Array.from(layerGroups.keys()).sort((a, b) => a - b);
+      const isRoot = scopeId === rootScopeId;
+      const padX = isRoot ? 0 : SCOPE_LAYOUT.PAD_X;
+      const padTop = isRoot ? 0 : (SCOPE_LAYOUT.HEADER_HEIGHT + SCOPE_LAYOUT.PAD_TOP);
+      const padBottom = isRoot ? 0 : SCOPE_LAYOUT.PAD_BOTTOM;
+
+      const relItems = new Map();
+      let currX = padX;
+      let maxContentBottom = padTop;
+
+      sortedLayers.forEach((l, lIdx) => {
+        const group = layerGroups.get(l);
+        let currY = padTop;
+        let maxLayerW = 0;
+
+        group.forEach((it, rIdx) => {
+          relItems.set(it.id, {
+            relX: currX,
+            relY: currY,
+            width: it.width,
+            height: it.height,
+            kind: it.kind
+          });
+          maxLayerW = Math.max(maxLayerW, it.width);
+          currY += it.height + (rIdx < group.length - 1 ? SCOPE_LAYOUT.ITEM_GAP_Y : 0);
+        });
+
+        maxContentBottom = Math.max(maxContentBottom, currY);
+        currX += maxLayerW + (lIdx < sortedLayers.length - 1 ? SCOPE_LAYOUT.LAYER_GAP_X : 0);
+      });
+
+      const totalW = currX + padX;
+      const totalH = maxContentBottom + padBottom;
+      localLayouts.set(scopeId, { width: totalW, height: totalH, relItems });
+    };
+
+    layoutScopeBottomUp(rootScopeId);
+
+    // 4. トップダウンでルート座標から絶対座標へ展開
+    const expandAbsolutePositions = (scopeId, originX, originY) => {
+      const layout = localLayouts.get(scopeId);
+      if (!layout) return;
+
+      for (const [itemId, item] of layout.relItems.entries()) {
+        const absX = originX + item.relX;
+        const absY = originY + item.relY;
+
+        if (item.kind === 'scope') {
+          const sc = scopeById.get(itemId);
+          scopePosMap.set(itemId, {
+            x: absX,
+            y: absY,
+            width: item.width,
+            height: item.height,
+            title: sc?.title || itemId,
+            type: sc?.type || 'cte',
+            subType: sc?.subType || '',
+            contextLabel: sc?.contextLabel || '',
+            parentScopeId: sc?.parentScopeId || rootScopeId
+          });
+          expandAbsolutePositions(itemId, absX, absY);
+        } else {
+          nodePosMap.set(itemId, {
+            x: absX,
+            y: absY,
+            width: item.width,
+            height: item.height
+          });
+        }
+      }
+    };
+
+    expandAbsolutePositions(rootScopeId, SCOPE_LAYOUT.ROOT_START_X, SCOPE_LAYOUT.ROOT_START_Y);
+
+    return { nodePositions: nodePosMap, scopePositions: scopePosMap };
+  }
+
+  /**
+   * キャンバス上にスコープコンテナとテーブルノードをトポロジカル階層配置し、リレーション線を描画
    */
   layoutAndRenderCanvas() {
     const nodesContainer = this.element.querySelector('#qvNodesContainer');
@@ -1225,52 +2096,130 @@ export class DbeQueryVisualizer {
 
     nodesContainer.innerHTML = '';
     this.nodePositions.clear();
+    this.scopePositions.clear();
 
     const tables = this.parsedResult.tables || [];
-    if (tables.length === 0) return;
+    const scopes = this.parsedResult.scopes || [];
+    if (tables.length === 0 && scopes.length === 0) return;
 
     // 日本語コメント: ER図と共通の折りたたみ閾値設定を取得（未設定時は10カラム）
     const maxFoldCol = (appStore.state.config && appStore.state.config.maxFoldColumnCount !== undefined)
       ? appStore.state.config.maxFoldColumnCount
       : 10;
 
+    // レイアウト計算前に折りたたみ初期状態を確定させて動的カード高さの精度を高める
+    tables.forEach(table => {
+      const fieldCount = (table.columns || []).length;
+      if (fieldCount <= maxFoldCol) {
+        this.foldedNodes.set(table.id, false);
+      } else if (!this.foldedNodes.has(table.id)) {
+        this.foldedNodes.set(table.id, true);
+      }
+    });
+
     const joins = this.parsedResult.joins || [];
-    const topoCoords = this.computeTopologicalPositions(tables, joins);
     const allWheres = this.parsedResult.whereConditions || [];
+    const { nodePositions, scopePositions } = this.computeTopologicalPositions(tables, joins, scopes, allWheres, maxFoldCol);
+
+    // 1. スコープコンテナボックス (.qv-scope-box) を depth 昇順（親→子）でフラット描画 (z-index: 1〜9)
+    const scopeDepthMap = this.getScopeDepthMap(scopes);
+    const sortedScopes = scopes.slice().sort((a, b) => (scopeDepthMap.get(a.id) || 0) - (scopeDepthMap.get(b.id) || 0));
+
+    sortedScopes.forEach(scope => {
+      const sPos = scopePositions.get(scope.id);
+      if (!sPos) return;
+      this.scopePositions.set(scope.id, { ...sPos });
+
+      const depth = scopeDepthMap.get(scope.id) || 0;
+      const ctxClass = this.getScopeContextClass(scope);
+      const boxEl = document.createElement('div');
+      boxEl.className = `qv-scope-box type-${scope.type || 'cte'}${ctxClass ? ` ${ctxClass}` : ''}`;
+      boxEl.setAttribute('data-scope-id', scope.id);
+      boxEl.setAttribute('data-depth', String(depth));
+      boxEl.style.zIndex = String(Math.min(9, 1 + depth));
+      boxEl.style.left = `${sPos.x}px`;
+      boxEl.style.top = `${sPos.y}px`;
+      boxEl.style.width = `${sPos.width}px`;
+      boxEl.style.height = `${sPos.height}px`;
+
+      const headerEl = document.createElement('div');
+      headerEl.className = 'qv-scope-header';
+      headerEl.innerHTML = `<span class="qv-scope-title">${escapeHtml(this.formatScopeTitle(scope))}</span>`;
+
+      // 日本語コメント: スコープヘッダードラッグで配下の全ノード・子孫スコープをまとめて移動
+      headerEl.addEventListener('mousedown', (e) => {
+        if (e.button !== 0) return;
+        e.stopPropagation();
+
+        const startScopePos = this.scopePositions.get(scope.id)
+          ? { ...this.scopePositions.get(scope.id) }
+          : null;
+        const { nodeIds, descendantScopeIds } = this.collectScopeDescendants(scope.id);
+
+        const childNodes = nodeIds.map(nid => {
+          const nPos = this.nodePositions.get(nid);
+          const el = nodesContainer.querySelector(`.qv-node-card[data-node-id="${CSS.escape(nid)}"]`);
+          return { id: nid, startX: nPos ? nPos.x : 0, startY: nPos ? nPos.y : 0, el };
+        });
+        const childScopes = descendantScopeIds.map(sid => {
+          const csPos = this.scopePositions.get(sid);
+          const el = nodesContainer.querySelector(`.qv-scope-box[data-scope-id="${CSS.escape(sid)}"]`);
+          return { id: sid, startX: csPos ? csPos.x : 0, startY: csPos ? csPos.y : 0, el };
+        });
+
+        this.dragTargetScope = {
+          scopeId: scope.id,
+          parentScopeId: scope.parentScopeId || 'main',
+          startMouseX: e.clientX,
+          startMouseY: e.clientY,
+          startScopePos,
+          childNodes,
+          childScopes
+        };
+      });
+
+      boxEl.appendChild(headerEl);
+      nodesContainer.appendChild(boxEl);
+    });
+
+    // 2. テーブルカード (.qv-node-card) を同じく #qvNodesContainer 直下にフラット描画 (z-index: 10)
+    const renderedCards = [];
 
     tables.forEach((table) => {
-      const aliasKey = table.alias.toLowerCase();
-      const coord = topoCoords.get(aliasKey) || { x: 60, y: 60 };
+      const nodeId = table.id;
+      const aliasKey = (table.alias || '').toLowerCase();
+      const coord = nodePositions.get(nodeId) || { x: 60, y: 60, width: 280, height: 240 };
       const x = coord.x;
       const y = coord.y;
 
-      this.nodePositions.set(aliasKey, { x, y, width: 280, height: 240 });
+      this.nodePositions.set(nodeId, { x, y, width: coord.width || 280, height: coord.height || 240 });
 
       const fieldCount = (table.columns || []).length;
       const canFold = fieldCount > maxFoldCol;
-      if (!canFold) {
-        this.foldedNodes.set(aliasKey, false);
-      } else if (!this.foldedNodes.has(aliasKey)) {
-        // 日本語コメント: 閾値を超えるテーブルは初期状態で折りたたむ
-        this.foldedNodes.set(aliasKey, true);
-      }
-      const isFolded = Boolean(this.foldedNodes.get(aliasKey));
+      const isFolded = Boolean(this.foldedNodes.get(nodeId));
 
       const isCteKind = table.type === 'cte' || table.type === 'cte_ref';
+      const isUndefinedObj = table.type === 'table' && !table.hasSchemaDef;
       const card = document.createElement('div');
-      card.className = `qv-node-card type-${isCteKind ? 'cte' : table.type}`;
+      card.className = `qv-node-card type-${isCteKind ? 'cte' : table.type}${isUndefinedObj ? ' is-undefined-obj' : ''}`;
+      card.setAttribute('data-node-id', nodeId);
       card.setAttribute('data-alias', aliasKey);
+      card.setAttribute('data-scope-id', table.scopeId || 'main');
       card.style.left = `${x}px`;
       card.style.top = `${y}px`;
 
       const badgeHtml = table.type === 'cte' ? '<span class="qv-badge qv-badge-cte">WITH (CTE)</span>' :
                         table.type === 'cte_ref' ? '<span class="qv-badge qv-badge-cte">CTE REF</span>' :
                         table.type === 'subquery' ? '<span class="qv-badge qv-badge-sub">SubQuery</span>' :
+                        isUndefinedObj ? `<span class="qv-badge qv-badge-viewsyn" title="${escapeHtml(t('queryVis.badgeViewSynTip'))}">${escapeHtml(t('queryVis.badgeViewSyn'))}</span>` :
                         '<span class="qv-badge qv-badge-pk">TABLE</span>';
 
       const tableWheres = [];
       allWheres.forEach((w, wIdx) => {
-        if ((w.targetAlias || '').toLowerCase() === aliasKey) {
+        const matchesNode = w.targetTableId
+          ? w.targetTableId === nodeId
+          : (w.targetAlias || '').toLowerCase() === aliasKey;
+        if (matchesNode) {
           tableWheres.push({ idx: wIdx, condition: w.condition });
         }
       });
@@ -1319,8 +2268,8 @@ export class DbeQueryVisualizer {
         });
         btnFold.addEventListener('click', (e) => {
           e.stopPropagation();
-          const nextFolded = !Boolean(this.foldedNodes.get(aliasKey));
-          this.foldedNodes.set(aliasKey, nextFolded);
+          const nextFolded = !Boolean(this.foldedNodes.get(nodeId));
+          this.foldedNodes.set(nodeId, nextFolded);
 
           btnFold.textContent = nextFolded ? '🔽' : '🔼';
           btnFold.setAttribute('title', nextFolded ? t('erd.btn_unfold') : t('erd.btn_fold'));
@@ -1331,10 +2280,13 @@ export class DbeQueryVisualizer {
           }
 
           requestAnimationFrame(() => {
-            const pos = this.nodePositions.get(aliasKey);
+            const pos = this.nodePositions.get(nodeId);
             if (pos) {
               pos.width = card.offsetWidth || 280;
               pos.height = card.offsetHeight || 240;
+            }
+            if (table.scopeId && this.scopePositions.has(table.scopeId)) {
+              this.recalculateScopeBounds(table.scopeId);
             }
             this.renderLinks();
           });
@@ -1351,18 +2303,20 @@ export class DbeQueryVisualizer {
       });
 
       nodesContainer.appendChild(card);
+      renderedCards.push({ nodeId, card });
     });
 
     requestAnimationFrame(() => {
-      tables.forEach(table => {
-        const card = nodesContainer.querySelector(`[data-alias="${table.alias.toLowerCase()}"]`);
-        if (card) {
-          const pos = this.nodePositions.get(table.alias.toLowerCase());
-          if (pos) {
-            pos.width = card.offsetWidth || 280;
-            pos.height = card.offsetHeight || 240;
-          }
+      renderedCards.forEach(({ nodeId, card }) => {
+        const pos = this.nodePositions.get(nodeId);
+        if (pos) {
+          pos.width = card.offsetWidth || 280;
+          pos.height = card.offsetHeight || 240;
         }
+      });
+      // 実寸計測後に各スコープコンテナのバウンディングボックスを微調整（depth 降順＝葉から親へ）
+      sortedScopes.slice().reverse().forEach(sc => {
+        this.recalculateScopeBounds(sc.id);
       });
       this.renderLinks();
     });
@@ -1385,6 +2339,9 @@ export class DbeQueryVisualizer {
     }
     if (upper === 'CTE_SOURCE') {
       return t('queryVis.joinTypeCteSource');
+    }
+    if (upper === 'CTE_FLOW') {
+      return t('queryVis.joinTypeCteFlow');
     }
     if (upper === 'OUTER JOIN (+)') {
       return t('queryVis.joinTypeOuterPlus');
@@ -1412,19 +2369,37 @@ export class DbeQueryVisualizer {
 
     svgGroup.innerHTML = '';
     const joins = this.parsedResult.joins || [];
+    const tables = this.parsedResult.tables || [];
     const svgNs = 'http://www.w3.org/2000/svg';
 
-    joins.forEach((join, idx) => {
-      const leftAlias = (join.leftTableAlias || '').toLowerCase();
-      const rightAlias = (join.rightTableAlias || '').toLowerCase();
+    // 日本語コメント: ノードIDからDOMカード要素・座標を引くためのルックアップ構築（aliasフォールバック付き）
+    const cardByNodeId = new Map();
+    nodesContainer.querySelectorAll('.qv-node-card').forEach(el => {
+      const nid = el.getAttribute('data-node-id');
+      if (nid) cardByNodeId.set(nid, el);
+    });
+    const aliasToId = new Map();
+    tables.forEach(t => {
+      const aKey = (t.alias || '').toLowerCase();
+      if (!aliasToId.has(aKey)) aliasToId.set(aKey, t.id);
+    });
 
-      const leftPos = this.nodePositions.get(leftAlias);
-      const rightPos = this.nodePositions.get(rightAlias);
+    joins.forEach((join, idx) => {
+      const isScopeFlow = Boolean(join.sourceScopeId && this.scopePositions.has(join.sourceScopeId));
+      const leftNodeId = isScopeFlow
+        ? join.sourceScopeId
+        : (join.leftTableId || aliasToId.get((join.leftTableAlias || '').toLowerCase()) || '');
+      const rightNodeId = join.rightTableId || aliasToId.get((join.rightTableAlias || '').toLowerCase()) || '';
+
+      const leftPos = isScopeFlow
+        ? this.scopePositions.get(join.sourceScopeId)
+        : this.nodePositions.get(leftNodeId);
+      const rightPos = this.nodePositions.get(rightNodeId);
 
       if (!leftPos || !rightPos) return;
 
-      const leftCard = nodesContainer.querySelector(`[data-alias="${leftAlias}"]`);
-      const rightCard = nodesContainer.querySelector(`[data-alias="${rightAlias}"]`);
+      const leftCard = isScopeFlow ? null : cardByNodeId.get(leftNodeId);
+      const rightCard = cardByNodeId.get(rightNodeId);
 
       // 左側・右側の結合カラムポートY座標の算出
       let leftYOffset = leftPos.height / 2;
@@ -1453,46 +2428,8 @@ export class DbeQueryVisualizer {
       const y1 = leftPos.y + leftYOffset;
       const y2 = rightPos.y + rightYOffset;
 
-      // 日本語コメント: カードの左右配置関係に応じて接続辺とベジェ制御点を算出（v1準拠）
-      const leftRightEdge = leftPos.x + leftPos.width;
-      const rightRightEdge = rightPos.x + rightPos.width;
-      let x1, x2, cp1X, cp2X;
-
-      if (leftRightEdge <= rightPos.x) {
-        // 左テーブル (L) が完全に右テーブル (R) の左側にある
-        x1 = leftRightEdge + 8;
-        x2 = rightPos.x - 8;
-        const offset = Math.max(40, Math.min(120, Math.abs(x2 - x1) / 2));
-        cp1X = x1 + offset;
-        cp2X = x2 - offset;
-      } else if (rightRightEdge <= leftPos.x) {
-        // 左テーブル (L) が完全に右テーブル (R) の右側にある
-        x1 = leftPos.x - 8;
-        x2 = rightRightEdge + 8;
-        const offset = Math.max(40, Math.min(120, Math.abs(x2 - x1) / 2));
-        cp1X = x1 - offset;
-        cp2X = x2 + offset;
-      } else if (leftPos.x <= rightPos.x) {
-        // 水平方向に重なっている場合（左辺同士から外へ出す）
-        x1 = leftPos.x - 8;
-        x2 = rightPos.x - 8;
-        const offset = Math.max(50, Math.min(100, Math.abs(y2 - y1) * 0.4 + 40));
-        cp1X = x1 - offset;
-        cp2X = x2 - offset;
-      } else {
-        // 水平方向に重なっている場合（右辺同士から外へ出す）
-        x1 = leftRightEdge + 8;
-        x2 = rightRightEdge + 8;
-        const offset = Math.max(50, Math.min(100, Math.abs(y2 - y1) * 0.4 + 40));
-        cp1X = x1 + offset;
-        cp2X = x2 + offset;
-      }
-
-      const pathData = `M ${x1} ${y1} C ${cp1X} ${y1}, ${cp2X} ${y2}, ${x2} ${y2}`;
-
-      // 3次ベジェ曲線の中点 (t = 0.5) を算出してラベルバッジを線上に配置
-      const midX = 0.125 * x1 + 0.375 * cp1X + 0.375 * cp2X + 0.125 * x2;
-      const midY = (y1 + y2) / 2;
+      // 日本語コメント: 共通純粋関数 computeLinkGeometry でカード/コンテナ間のベジェ曲線と中点を算出
+      const { x1, x2, pathData, midX, midY } = computeLinkGeometry(leftPos, rightPos, y1, y2);
 
       let linkTypeClass = 'link-join';
       if (join.isPipeline) {
@@ -1583,6 +2520,8 @@ export class DbeQueryVisualizer {
         e.stopPropagation();
         this.highlightedJoinIndex = (this.highlightedJoinIndex === idx) ? null : idx;
         this.highlightedSelectKey = null;
+        this.highlightedTargets = [];
+        this.highlightedScopeIds = [];
         this.highlightedWhereIndex = null;
         if (this.highlightedJoinIndex !== null && this.activeTab !== 'joins') {
           this.activeTab = 'joins';

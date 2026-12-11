@@ -14,12 +14,34 @@ const ParserClass = nodeSqlParserModule.Parser || nodeSqlParserModule.default?.P
 const parser = new ParserClass();
 
 /**
+ * column_ref.column や識別子オブジェクトから安全にカラム名文字列を抽出するヘルパー
+ * { expr: { type: 'default', value: '...' } } 等のネスト構造にも対応します。
+ * @param {*} col
+ * @returns {string}
+ */
+function extractColumnName(col) {
+  if (col === null || col === undefined) return '';
+  if (typeof col === 'string' || typeof col === 'number') return String(col);
+  if (typeof col === 'object') {
+    if (col.expr && typeof col.expr === 'object') {
+      return extractColumnName(col.expr);
+    }
+    if (col.value !== undefined) {
+      return typeof col.value === 'object' ? extractColumnName(col.value) : String(col.value);
+    }
+    return exprToString(col);
+  }
+  return String(col);
+}
+
+/**
  * 式(Expression)オブジェクトから可読性のある文字列を抽出・整形する汎用ヘルパー関数
- * 関数引数・CASE式・修飾付きアスタリスクも展開し、内部のカラム参照を保持します。
+ * 関数引数・CASE式・サブクエリ・修飾付きアスタリスクも展開し、内部のカラム参照を保持します。
  * @param {Object|string|number} expr - AST式ノード
+ * @param {number} [depth=0] - サブクエリ再帰展開の深さガード
  * @returns {string} 整形後の文字列表現
  */
-export function exprToString(expr) {
+export function exprToString(expr, depth = 0) {
   if (expr === null || expr === undefined) return '';
   if (typeof expr === 'string' || typeof expr === 'number' || typeof expr === 'boolean') {
     return String(expr);
@@ -31,7 +53,7 @@ export function exprToString(expr) {
   // 1. 列参照 (table.column または column)
   if (typeLower === 'column_ref') {
     const tablePrefix = expr.table ? `${expr.table}.` : '';
-    const colName = typeof expr.column === 'object' ? exprToString(expr.column) : expr.column;
+    const colName = extractColumnName(expr.column);
     return `${tablePrefix}${colName}`;
   }
 
@@ -53,20 +75,20 @@ export function exprToString(expr) {
 
   // 4. 二項演算式 (例: a.id = b.id, status = 'ACTIVE')
   if (typeLower === 'binary_expr') {
-    const left = exprToString(expr.left);
-    const right = exprToString(expr.right);
+    const left = exprToString(expr.left, depth);
+    const right = exprToString(expr.right, depth);
     const body = `${left} ${expr.operator} ${right}`;
     return expr.parentheses ? `(${body})` : body;
   }
 
   // 5. 単項演算式 (例: NOT ..., -value)
   if (typeLower === 'unary_expr') {
-    return `${expr.operator} ${exprToString(expr.expr)}`;
+    return `${expr.operator} ${exprToString(expr.expr, depth)}`;
   }
 
   // 6. 式リスト (例: IN (1, 2, 3))
   if (typeLower === 'expr_list') {
-    const values = Array.isArray(expr.value) ? expr.value.map(exprToString).join(', ') : exprToString(expr.value);
+    const values = Array.isArray(expr.value) ? expr.value.map(v => exprToString(v, depth)).join(', ') : exprToString(expr.value, depth);
     return `(${values})`;
   }
 
@@ -79,21 +101,21 @@ export function exprToString(expr) {
   if (typeLower === 'case') {
     const branches = Array.isArray(expr.args) ? expr.args.map(arg => {
       if (arg.type === 'when') {
-        return `WHEN ${exprToString(arg.cond)} THEN ${exprToString(arg.result)}`;
+        return `WHEN ${exprToString(arg.cond, depth)} THEN ${exprToString(arg.result, depth)}`;
       }
       if (arg.type === 'else') {
-        return `ELSE ${exprToString(arg.result)}`;
+        return `ELSE ${exprToString(arg.result, depth)}`;
       }
-      return exprToString(arg);
+      return exprToString(arg, depth);
     }).join(' ') : '';
-    const base = expr.expr ? ` ${exprToString(expr.expr)}` : '';
+    const base = expr.expr ? ` ${exprToString(expr.expr, depth)}` : '';
     return `CASE${base} ${branches} END`.trim();
   }
 
   // 9. 集約関数 (aggr_func: COUNT(*), SUM(...), MAX(...) 等)
   if (typeLower === 'aggr_func') {
     const funcName = String(expr.name || 'FUNC').toUpperCase();
-    const argExpr = expr.args?.expr ? exprToString(expr.args.expr) : (expr.args ? exprToString(expr.args) : '');
+    const argExpr = expr.args?.expr ? exprToString(expr.args.expr, depth) : (expr.args ? exprToString(expr.args, depth) : '');
     const distinctStr = expr.args?.distinct ? 'DISTINCT ' : '';
     return `${funcName}(${distinctStr}${argExpr})`;
   }
@@ -106,32 +128,82 @@ export function exprToString(expr) {
       if (Array.isArray(expr.name.name)) {
         nameStr = expr.name.name.map(n => n.value || n).join('.');
       } else {
-        nameStr = exprToString(expr.name);
+        nameStr = exprToString(expr.name, depth);
       }
     }
     let argsStr = '';
     if (expr.args) {
       if (Array.isArray(expr.args.value)) {
-        argsStr = expr.args.value.map(exprToString).join(', ');
+        argsStr = expr.args.value.map(v => exprToString(v, depth)).join(', ');
       } else if (Array.isArray(expr.args)) {
-        argsStr = expr.args.map(exprToString).join(', ');
+        argsStr = expr.args.map(v => exprToString(v, depth)).join(', ');
       } else if (expr.args.expr) {
-        argsStr = exprToString(expr.args.expr);
+        argsStr = exprToString(expr.args.expr, depth);
       } else {
-        argsStr = exprToString(expr.args);
+        argsStr = exprToString(expr.args, depth);
       }
     }
     return `${String(nameStr).toUpperCase()}(${argsStr})`;
   }
 
-  // 11. サブクエリ
+  // 11. サブクエリ (SELECT AST を (SELECT ...) として安全に展開)
   if (typeLower === 'select' || typeLower === 'subquery' || expr.ast) {
-    return 'SUBQUERY(...)';
+    if (depth >= 5) {
+      return '(SELECT ...)';
+    }
+    const selAst = (expr.ast && expr.ast.type === 'select')
+      ? expr.ast
+      : (typeLower === 'select' ? expr : (expr.expr && expr.expr.type === 'select' ? expr.expr : null));
+    if (!selAst || selAst.type !== 'select') {
+      return '(SELECT ...)';
+    }
+    const parts = [];
+    // SELECT 列
+    if (selAst.columns === '*') {
+      parts.push('SELECT *');
+    } else if (Array.isArray(selAst.columns) && selAst.columns.length > 0) {
+      const colStrs = selAst.columns.slice(0, 8).map(c => {
+        if (!c || !c.expr) return '';
+        const eStr = exprToString(c.expr, depth + 1);
+        return c.as ? `${eStr} AS ${c.as}` : eStr;
+      }).filter(Boolean);
+      if (selAst.columns.length > 8) colStrs.push('...');
+      parts.push(`SELECT ${colStrs.join(', ') || '*'}`);
+    } else {
+      parts.push('SELECT ...');
+    }
+    // FROM 句
+    if (Array.isArray(selAst.from) && selAst.from.length > 0) {
+      const fromParts = selAst.from.map((f, fIdx) => {
+        if (!f) return '';
+        const tblPart = f.table
+          ? `${f.db ? f.db + '.' : ''}${f.table}${f.as ? ' ' + f.as : ''}`
+          : (f.expr ? `${exprToString(f.expr, depth + 1)}${f.as ? ' ' + f.as : ''}` : '');
+        if (f.join && fIdx > 0) {
+          const onPart = f.on ? ` ON ${exprToString(f.on, depth + 1)}` : '';
+          return `${String(f.join).toUpperCase()} ${tblPart}${onPart}`;
+        }
+        return tblPart;
+      }).filter(Boolean);
+      if (fromParts.length > 0) {
+        parts.push(`FROM ${fromParts.join(' ')}`);
+      }
+    }
+    // WHERE 句
+    if (selAst.where) {
+      parts.push(`WHERE ${exprToString(selAst.where, depth + 1)}`);
+    }
+    const fullStr = `(${parts.join(' ')})`;
+    // 長大なサブクエリ文字列は可読性とメモリ安全のためトリミング
+    return fullStr.length > 220 ? `${fullStr.slice(0, 216)}...)` : fullStr;
   }
 
-  // 12. 汎用値プロパティが存在する場合
+  // 12. ラップされた式ノード ({ expr: ... }) や汎用値プロパティ
+  if (!typeLower && expr.expr && typeof expr.expr === 'object') {
+    return exprToString(expr.expr, depth);
+  }
   if (expr.value !== undefined) {
-    if (typeof expr.value === 'object') return exprToString(expr.value);
+    if (typeof expr.value === 'object') return exprToString(expr.value, depth);
     return String(expr.value);
   }
 
@@ -143,6 +215,13 @@ export function exprToString(expr) {
 
   return 'EXPR(...)';
 }
+
+// 日本語コメント: 無修飾カラム解決から除外する擬似列・予約定数セット
+const PSEUDO_COLUMNS = new Set([
+  'sysdate', 'systimestamp', 'current_date', 'current_timestamp', 'localtimestamp',
+  'rownum', 'rowid', 'level', 'user', 'uid', 'dual', 'null', 'true', 'false',
+  'nextval', 'currval'
+]);
 
 /**
  * 式ASTからすべての column_ref ({ table, column }) を再帰抽出します（サブクエリ境界では停止）。
@@ -163,7 +242,7 @@ function extractColumnRefsFromExpr(expr, outRefs = []) {
   }
 
   if (typeLower === 'column_ref') {
-    const colName = typeof expr.column === 'object' ? exprToString(expr.column) : String(expr.column || '');
+    const colName = extractColumnName(expr.column);
     outRefs.push({
       table: expr.table ? String(expr.table) : '',
       column: colName
@@ -183,38 +262,102 @@ function extractColumnRefsFromExpr(expr, outRefs = []) {
 
 /**
  * 式ASTから内部に埋め込まれたサブクエリ (select AST) を再帰抽出します。
+ * CASE式の WHEN(cond) / THEN・ELSE(result) に応じたコンテキスト種別も判定します。
  * @param {Object} expr
- * @param {Array<{ast: Object, operator: string}>} outSubqueries
- * @param {string} parentContextLabel
+ * @param {Array<{ast: Object, subType: string, contextLabel: string, columnAlias: string}>} outSubqueries
+ * @param {Object|string} parentContext
  */
-function extractSubqueriesFromExpr(expr, outSubqueries = [], parentContextLabel = '') {
+function extractSubqueriesFromExpr(expr, outSubqueries = [], parentContext = '') {
   if (!expr || typeof expr !== 'object') return outSubqueries;
+
+  // 日本語コメント: 文字列指定とオブジェクト指定の両方を統一コンテキストへ正規化
+  const baseCtx = typeof parentContext === 'string'
+    ? { subType: parentContext || 'WHERE', contextLabel: parentContext || '', columnAlias: '' }
+    : {
+        subType: parentContext?.subType || 'WHERE',
+        contextLabel: parentContext?.contextLabel || '',
+        columnAlias: parentContext?.columnAlias || ''
+      };
+
   if (Array.isArray(expr)) {
-    expr.forEach(item => extractSubqueriesFromExpr(item, outSubqueries, parentContextLabel));
+    expr.forEach(item => extractSubqueriesFromExpr(item, outSubqueries, baseCtx));
     return outSubqueries;
   }
 
   if (expr.ast && expr.ast.type === 'select') {
-    outSubqueries.push({ ast: expr.ast, contextLabel: parentContextLabel });
+    outSubqueries.push({
+      ast: expr.ast,
+      subType: baseCtx.subType,
+      contextLabel: baseCtx.contextLabel,
+      columnAlias: baseCtx.columnAlias
+    });
     return outSubqueries;
   }
   if (expr.type === 'select') {
-    outSubqueries.push({ ast: expr, contextLabel: parentContextLabel });
+    outSubqueries.push({
+      ast: expr,
+      subType: baseCtx.subType,
+      contextLabel: baseCtx.contextLabel,
+      columnAlias: baseCtx.columnAlias
+    });
     return outSubqueries;
   }
 
-  let nextLabel = parentContextLabel;
-  if (expr.type === 'binary_expr' && expr.operator) {
-    nextLabel = String(expr.operator).toUpperCase();
-  } else if (expr.type === 'function' && expr.name) {
-    nextLabel = exprToString(expr.name).toUpperCase();
+  // 日本語コメント: CASE 式は WHEN 条件側 (CASE_WHEN) と THEN/ELSE 結果側 (CASE_THEN) を区別して走査
+  const typeLower = String(expr.type || '').toLowerCase();
+  if (typeLower === 'case') {
+    if (expr.expr && typeof expr.expr === 'object') {
+      extractSubqueriesFromExpr(expr.expr, outSubqueries, baseCtx);
+    }
+    if (Array.isArray(expr.args)) {
+      expr.args.forEach(arg => {
+        if (!arg || typeof arg !== 'object') return;
+        const argType = String(arg.type || '').toLowerCase();
+        if (argType === 'when') {
+          if (arg.cond && typeof arg.cond === 'object') {
+            extractSubqueriesFromExpr(arg.cond, outSubqueries, {
+              ...baseCtx,
+              subType: 'CASE_WHEN',
+              contextLabel: baseCtx.columnAlias || baseCtx.contextLabel || 'WHEN'
+            });
+          }
+          if (arg.result && typeof arg.result === 'object') {
+            extractSubqueriesFromExpr(arg.result, outSubqueries, {
+              ...baseCtx,
+              subType: 'CASE_THEN',
+              contextLabel: baseCtx.columnAlias || baseCtx.contextLabel || 'THEN'
+            });
+          }
+        } else if (argType === 'else') {
+          if (arg.result && typeof arg.result === 'object') {
+            extractSubqueriesFromExpr(arg.result, outSubqueries, {
+              ...baseCtx,
+              subType: 'CASE_THEN',
+              contextLabel: baseCtx.columnAlias || baseCtx.contextLabel || 'ELSE'
+            });
+          }
+        } else {
+          extractSubqueriesFromExpr(arg, outSubqueries, baseCtx);
+        }
+      });
+    }
+    return outSubqueries;
+  }
+
+  let nextCtx = baseCtx;
+  if (typeLower === 'binary_expr' && expr.operator) {
+    nextCtx = { ...baseCtx, contextLabel: String(expr.operator).toUpperCase() };
+  } else if (typeLower === 'unary_expr' && expr.operator) {
+    nextCtx = { ...baseCtx, contextLabel: String(expr.operator).toUpperCase() };
+  } else if (typeLower === 'function' && expr.name) {
+    nextCtx = { ...baseCtx, contextLabel: exprToString(expr.name).toUpperCase() };
   }
 
   for (const key of Object.keys(expr)) {
     if (key === 'loc') continue;
     const val = expr[key];
     if (val && typeof val === 'object') {
-      extractSubqueriesFromExpr(val, outSubqueries, nextLabel);
+      extractSubqueriesFromExpr(val, outSubqueries, nextCtx);
     }
   }
   return outSubqueries;
@@ -245,17 +388,23 @@ function collectOracleOuterMarkers(sqlString) {
  * @param {Object} whereAst - WHERE句のASTノード
  * @param {Array} resultWhereConditions - 通常のWHERE条件の格納先
  * @param {Array} resultImplicitJoins - 暗黙JOIN（テーブル間結合）の格納先
- * @param {Map<string, Object>} activeTablesMap - クエリ内で有効なテーブルエイリアスマップ
+ * @param {Map<string, Object>} activeTablesMap - 現在スコープのテーブルエイリアスマップ
+ * @param {Map<string, Object>} combinedScopeMap - 現在＋親スコープのテーブルエイリアスマップ
  * @param {Set<string>} oracleOuterMarkers - Oracle (+) マーカー集合
  * @param {boolean} isInsideOr - OR 句の配下かどうか
+ * @param {string} scopeId - 所属スコープID
+ * @param {*} schemaData - DBMLスキーマデータ
  */
 function extractWhereAndImplicitJoins(
   whereAst,
   resultWhereConditions,
   resultImplicitJoins,
   activeTablesMap,
+  combinedScopeMap,
   oracleOuterMarkers = new Set(),
-  isInsideOr = false
+  isInsideOr = false,
+  scopeId = 'main',
+  schemaData = null
 ) {
   if (!whereAst) return;
 
@@ -263,8 +412,8 @@ function extractWhereAndImplicitJoins(
   if (whereAst.type === 'binary_expr' && ['AND', 'OR'].includes(String(whereAst.operator || '').toUpperCase())) {
     const opUpper = String(whereAst.operator).toUpperCase();
     const childInsideOr = isInsideOr || opUpper === 'OR';
-    extractWhereAndImplicitJoins(whereAst.left, resultWhereConditions, resultImplicitJoins, activeTablesMap, oracleOuterMarkers, childInsideOr);
-    extractWhereAndImplicitJoins(whereAst.right, resultWhereConditions, resultImplicitJoins, activeTablesMap, oracleOuterMarkers, childInsideOr);
+    extractWhereAndImplicitJoins(whereAst.left, resultWhereConditions, resultImplicitJoins, activeTablesMap, combinedScopeMap, oracleOuterMarkers, childInsideOr, scopeId, schemaData);
+    extractWhereAndImplicitJoins(whereAst.right, resultWhereConditions, resultImplicitJoins, activeTablesMap, combinedScopeMap, oracleOuterMarkers, childInsideOr, scopeId, schemaData);
     return;
   }
 
@@ -279,15 +428,15 @@ function extractWhereAndImplicitJoins(
     if (left && right && left.type === 'column_ref' && right.type === 'column_ref') {
       const leftTable = left.table || '';
       const rightTable = right.table || '';
-      const leftCol = typeof left.column === 'object' ? exprToString(left.column) : String(left.column || '');
-      const rightCol = typeof right.column === 'object' ? exprToString(right.column) : String(right.column || '');
+      const leftCol = extractColumnName(left.column);
+      const rightCol = extractColumnName(right.column);
 
       if (leftTable && rightTable && leftTable.toLowerCase() !== rightTable.toLowerCase()) {
-        const leftMatch = activeTablesMap.has(leftTable.toLowerCase());
-        const rightMatch = activeTablesMap.has(rightTable.toLowerCase());
+        const leftNode = combinedScopeMap.get(leftTable.toLowerCase());
+        const rightNode = combinedScopeMap.get(rightTable.toLowerCase());
 
         // 両テーブルがFROM句に存在する有効なエイリアスの場合、暗黙JOINとして登録
-        if (leftMatch && rightMatch) {
+        if (leftNode && rightNode) {
           const leftMarkerKey = `${leftTable.toLowerCase()}.${leftCol.toLowerCase()}`;
           const rightMarkerKey = `${rightTable.toLowerCase()}.${rightCol.toLowerCase()}`;
           const hasLeftPlus = oracleOuterMarkers.has(leftMarkerKey) || condStr.includes(`${leftTable}.${leftCol}(+)`);
@@ -314,15 +463,23 @@ function extractWhereAndImplicitJoins(
             condStr = `${leftDisp} = ${rightDisp}`;
           }
 
+          // 日本語コメント: AST由来のID・構造化参照リストを付与
           resultImplicitJoins.push({
+            leftTableId: leftNode.id,
             leftTableAlias: leftTable,
             leftColumn: leftCol,
+            rightTableId: rightNode.id,
             rightTableAlias: rightTable,
             rightColumn: rightCol,
+            scopeId,
             joinType,
             condition: condStr,
             isImplicit: true,
-            isOracleOuter
+            isOracleOuter,
+            referencedColumns: [
+              { tableId: leftNode.id, tableAlias: leftNode.alias, columnName: leftCol },
+              { tableId: rightNode.id, tableAlias: rightNode.alias, columnName: rightCol }
+            ]
           });
           return;
         }
@@ -330,24 +487,29 @@ function extractWhereAndImplicitJoins(
     }
   }
 
-  // 暗黙JOINに該当しない場合は、式中の column_ref から対象テーブルエイリアスを特定して通常のWHERE条件として登録
-  let targetAlias = null;
-  const refs = extractColumnRefsFromExpr(whereAst, []);
-  const matchedRef = refs.find(r => r.table && activeTablesMap.has(r.table.toLowerCase()));
-  if (matchedRef) {
-    targetAlias = matchedRef.table;
-  } else if (refs.length > 0 && refs[0].table) {
-    targetAlias = refs[0].table;
-  } else {
-    const match = condStr.match(/([a-zA-Z0-9_$]+)\.[a-zA-Z0-9_$]+/);
-    if (match && activeTablesMap.has(match[1].toLowerCase())) {
-      targetAlias = match[1];
-    }
-  }
+  // 日本語コメント: 暗黙JOINに該当しない場合は、ASTから解決済みの参照カラム一覧を抽出してWHERE条件として登録
+  const referencedColumns = extractResolvedColumnRefs(
+    whereAst,
+    activeTablesMap,
+    combinedScopeMap,
+    schemaData
+  );
+  const resolvedTarget = referencedColumns.find(r => r.tableId);
+  const rawRefs = extractColumnRefsFromExpr(whereAst, []);
+  const fallbackRef = rawRefs.find(r => r.table);
+
+  const targetTableId = resolvedTarget ? resolvedTarget.tableId : '';
+  const targetAlias = resolvedTarget
+    ? resolvedTarget.tableAlias
+    : (fallbackRef ? fallbackRef.table : 'GLOBAL');
 
   resultWhereConditions.push({
+    targetTableId,
     targetAlias: targetAlias || 'GLOBAL',
-    condition: condStr
+    scopeId,
+    condition: condStr,
+    referencedColumns,
+    _ast: whereAst
   });
 }
 
@@ -417,6 +579,38 @@ function resolveSchemaTable(tableName, explicitSchema, schemaData, defaultSchema
 }
 
 /**
+ * DBMLスキーマ定義を参照し、テーブル無修飾のカラム名から所属テーブルノードを逆引きします。
+ * @param {string} columnName - カラム名
+ * @param {Array<Object>} queryTables - クエリ内で使用されているテーブルノード一覧
+ * @param {Array|Map|Object} dbmlSchemas - DBMLプロジェクトの全スキーマデータ
+ * @returns {Object|null} 発見されたテーブルノード（見つからない場合は null）
+ */
+function resolveTableNodeForColumn(columnName, queryTables, dbmlSchemas) {
+  if (!columnName || !queryTables || queryTables.length === 0) return null;
+
+  const targetColLower = columnName.toLowerCase();
+  const allTables = dbmlSchemas ? getAllTablesFromSchemaData(dbmlSchemas) : [];
+
+  for (const qTable of queryTables) {
+    if (qTable.columns && Array.isArray(qTable.columns)) {
+      const foundInVirtual = qTable.columns.find(c =>
+        (c.alias || c.name || '').toLowerCase() === targetColLower
+      );
+      if (foundInVirtual) return qTable;
+    }
+
+    if (allTables.length > 0 && qTable.name) {
+      const tableDef = allTables.find(t => (t.name || '').toLowerCase() === qTable.name.toLowerCase());
+      const fields = tableDef ? (tableDef.fields || tableDef.columns || []) : [];
+      const foundField = fields.find(f => (f.name || '').toLowerCase() === targetColLower);
+      if (foundField) return qTable;
+    }
+  }
+
+  return null;
+}
+
+/**
  * DBMLスキーマ定義を参照し、テーブル無修飾のカラム名から所属テーブルを逆引きします。
  * @param {string} columnName - カラム名
  * @param {Array<Object>} queryTables - クエリ内で使用されているテーブルノード一覧
@@ -424,27 +618,275 @@ function resolveSchemaTable(tableName, explicitSchema, schemaData, defaultSchema
  * @returns {string|null} 発見されたテーブルエイリアス（見つからない場合は null）
  */
 function resolveTableForColumn(columnName, queryTables, dbmlSchemas) {
-  if (!columnName || !queryTables || queryTables.length === 0 || !dbmlSchemas) return null;
+  const node = resolveTableNodeForColumn(columnName, queryTables, dbmlSchemas);
+  return node ? node.alias : null;
+}
 
-  const targetColLower = columnName.toLowerCase();
-  const allTables = getAllTablesFromSchemaData(dbmlSchemas);
+/**
+ * 日本語コメント: 無修飾カラムの帰属テーブルノードを解決します。
+ * 擬似列・ORDER BYの出力エイリアスを除外し、DBML逆引きまたは単一テーブルスコープの場合のみ帰属させます。
+ * @param {string} columnName
+ * @param {Map<string, Object>} activeTablesMap
+ * @param {Map<string, Object>} combinedScopeMap
+ * @param {*} schemaData
+ * @param {Set<string>|null} selectOutputAliases
+ * @param {boolean} isOrderBy
+ * @returns {Object|null}
+ */
+function resolveUnqualifiedColumnRef(
+  columnName,
+  activeTablesMap,
+  combinedScopeMap,
+  schemaData,
+  selectOutputAliases = null,
+  isOrderBy = false
+) {
+  if (!columnName || columnName === '*') return null;
+  const colLower = columnName.toLowerCase();
+  if (PSEUDO_COLUMNS.has(colLower)) return null;
+  if (isOrderBy && selectOutputAliases && selectOutputAliases.has(colLower)) return null;
 
-  for (const qTable of queryTables) {
-    if (qTable.columns && Array.isArray(qTable.columns)) {
-      const foundInVirtual = qTable.columns.find(c =>
-        (c.alias || c.name || '').toLowerCase() === targetColLower
+  const activeList = activeTablesMap ? Array.from(activeTablesMap.values()) : [];
+  let matched = resolveTableNodeForColumn(columnName, activeList, schemaData);
+  if (!matched && combinedScopeMap && combinedScopeMap.size > activeList.length) {
+    matched = resolveTableNodeForColumn(columnName, Array.from(combinedScopeMap.values()), schemaData);
+  }
+  if (matched) return matched;
+
+  // スコープ内のテーブルが1つだけの場合のみそのテーブルに帰属させる
+  if (activeTablesMap && activeTablesMap.size === 1) {
+    return activeList[0];
+  }
+  return null;
+}
+
+/**
+ * 日本語コメント: 式ASTから抽出した全カラム参照をテーブルID付き構造化リストに解決します。
+ * @param {Object} expr
+ * @param {Map<string, Object>} activeTablesMap
+ * @param {Map<string, Object>} combinedScopeMap
+ * @param {*} schemaData
+ * @param {Object} [options]
+ * @returns {Array<{tableId: string, tableAlias: string, columnName: string}>}
+ */
+function extractResolvedColumnRefs(expr, activeTablesMap, combinedScopeMap, schemaData, options = {}) {
+  const { selectOutputAliases = null, isOrderBy = false } = options;
+  const rawRefs = extractColumnRefsFromExpr(expr, []);
+  const resolved = [];
+
+  for (const ref of rawRefs) {
+    const colName = ref.column;
+    if (!colName || colName === '*') continue;
+
+    if (ref.table) {
+      const tKey = ref.table.toLowerCase();
+      const tNode = (activeTablesMap && activeTablesMap.get(tKey)) || (combinedScopeMap && combinedScopeMap.get(tKey)) || null;
+      resolved.push({
+        tableId: tNode ? tNode.id : '',
+        tableAlias: tNode ? tNode.alias : ref.table,
+        columnName: colName
+      });
+    } else {
+      const tNode = resolveUnqualifiedColumnRef(
+        colName,
+        activeTablesMap,
+        combinedScopeMap,
+        schemaData,
+        selectOutputAliases,
+        isOrderBy
       );
-      if (foundInVirtual) return qTable.alias;
-    }
-
-    const tableDef = allTables.find(t => t.name.toLowerCase() === qTable.name.toLowerCase());
-    if (tableDef && tableDef.fields) {
-      const foundField = tableDef.fields.find(f => f.name.toLowerCase() === targetColLower);
-      if (foundField) return qTable.alias;
+      if (tNode) {
+        resolved.push({
+          tableId: tNode.id,
+          tableAlias: tNode.alias,
+          columnName: colName
+        });
+      }
     }
   }
 
+  return resolved;
+}
+
+/**
+ * 日本語コメント: 参照カラム配列 ({ tableId, tableAlias, columnName }) を重複排除します。
+ * @param {Array<{tableId: string, tableAlias: string, columnName: string}>} refs
+ * @returns {Array<{tableId: string, tableAlias: string, columnName: string}>}
+ */
+function deduplicateColumnRefs(refs = []) {
+  const seen = new Set();
+  const out = [];
+  for (const r of refs) {
+    if (!r || !r.columnName) continue;
+    const tKey = r.tableId || String(r.tableAlias || '').toLowerCase();
+    const key = `${tKey}::${String(r.columnName).toLowerCase()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(r);
+  }
+  return out;
+}
+
+/**
+ * 日本語コメント: 式ASTから最初に見つかる CASE 式ノードを探索します（サブクエリ境界では停止）。
+ * @param {Object} expr
+ * @returns {Object|null}
+ */
+function findCaseAst(expr) {
+  if (!expr || typeof expr !== 'object') return null;
+  if (Array.isArray(expr)) {
+    for (const item of expr) {
+      const found = findCaseAst(item);
+      if (found) return found;
+    }
+    return null;
+  }
+  const typeLower = String(expr.type || '').toLowerCase();
+  if (typeLower === 'select' || expr.ast) return null;
+  if (typeLower === 'case') return expr;
+
+  for (const key of Object.keys(expr)) {
+    if (key === 'loc' || key === 'parentheses') continue;
+    const val = expr[key];
+    if (val && typeof val === 'object') {
+      const found = findCaseAst(val);
+      if (found) return found;
+    }
+  }
   return null;
+}
+
+/**
+ * 日本語コメント: CASE式ASTから分岐構造（検索CASE・単純CASE・ネストCASE・内包サブクエリ・参照カラム）を再帰抽出します。
+ * @param {Object} caseAst - type === 'case' のASTノード
+ * @param {Map<string, Object>} activeTablesMap - 現在スコープのテーブルマップ
+ * @param {Map<string, Object>} combinedScopeMap - 現在＋親スコープのテーブルマップ
+ * @param {*} schemaData - DBMLスキーマデータ
+ * @param {Map<Object, string>|null} [subqueryScopeIdMap=null] - サブクエリAST -> scopeId (sub_x) 対応表
+ * @returns {Object|null} caseInfo
+ */
+export function extractCaseStructure(caseAst, activeTablesMap, combinedScopeMap, schemaData, subqueryScopeIdMap = null) {
+  if (!caseAst || String(caseAst.type || '').toLowerCase() !== 'case') {
+    return null;
+  }
+
+  // 単純 CASE (CASE col WHEN ...) の判定対象式を抽出
+  const subjectText = caseAst.expr ? exprToString(caseAst.expr) : null;
+  const subjectRefs = caseAst.expr
+    ? extractResolvedColumnRefs(caseAst.expr, activeTablesMap, combinedScopeMap, schemaData)
+    : [];
+
+  const collectScopeIdsInExpr = (node) => {
+    if (!node || typeof node !== 'object' || !subqueryScopeIdMap) return [];
+    const foundSubs = extractSubqueriesFromExpr(node, [], {});
+    const ids = [];
+    const seen = new Set();
+    foundSubs.forEach(sq => {
+      const sId = subqueryScopeIdMap.get(sq.ast);
+      if (sId && !seen.has(sId)) {
+        seen.add(sId);
+        ids.push(sId);
+      }
+    });
+    return ids;
+  };
+
+  let branchCount = 0;
+  let maxDepth = 1;
+  const branches = [];
+  const allRefs = [...subjectRefs];
+  const allScopeIds = new Set(collectScopeIdsInExpr(caseAst.expr));
+
+  if (Array.isArray(caseAst.args)) {
+    caseAst.args.forEach(arg => {
+      if (!arg || typeof arg !== 'object') return;
+      const argType = String(arg.type || '').toLowerCase();
+
+      if (argType === 'when') {
+        branchCount++;
+        const condText = exprToString(arg.cond);
+        const resultText = exprToString(arg.result);
+        const condRefs = deduplicateColumnRefs(
+          extractResolvedColumnRefs(arg.cond, activeTablesMap, combinedScopeMap, schemaData)
+        );
+        const nestedCaseAst = findCaseAst(arg.result);
+        const nestedCase = nestedCaseAst
+          ? extractCaseStructure(nestedCaseAst, activeTablesMap, combinedScopeMap, schemaData, subqueryScopeIdMap)
+          : null;
+        if (nestedCase) {
+          maxDepth = Math.max(maxDepth, 1 + nestedCase.maxDepth);
+        }
+        const directResultRefs = extractResolvedColumnRefs(arg.result, activeTablesMap, combinedScopeMap, schemaData);
+        const resultRefs = deduplicateColumnRefs([
+          ...directResultRefs,
+          ...(nestedCase ? nestedCase.referencedColumns : [])
+        ]);
+
+        const branchScopeSet = new Set([
+          ...collectScopeIdsInExpr(arg.cond),
+          ...collectScopeIdsInExpr(arg.result),
+          ...(nestedCase ? nestedCase.subqueryScopeIds : [])
+        ]);
+        const branchScopeIds = Array.from(branchScopeSet);
+
+        condRefs.forEach(r => allRefs.push(r));
+        resultRefs.forEach(r => allRefs.push(r));
+        branchScopeIds.forEach(id => allScopeIds.add(id));
+
+        branches.push({
+          type: 'WHEN',
+          condText,
+          resultText,
+          nestedCase,
+          condRefs,
+          resultRefs,
+          subqueryScopeIds: branchScopeIds
+        });
+      } else if (argType === 'else') {
+        const resultText = exprToString(arg.result);
+        const nestedCaseAst = findCaseAst(arg.result);
+        const nestedCase = nestedCaseAst
+          ? extractCaseStructure(nestedCaseAst, activeTablesMap, combinedScopeMap, schemaData, subqueryScopeIdMap)
+          : null;
+        if (nestedCase) {
+          maxDepth = Math.max(maxDepth, 1 + nestedCase.maxDepth);
+        }
+        const directResultRefs = extractResolvedColumnRefs(arg.result, activeTablesMap, combinedScopeMap, schemaData);
+        const resultRefs = deduplicateColumnRefs([
+          ...directResultRefs,
+          ...(nestedCase ? nestedCase.referencedColumns : [])
+        ]);
+
+        const branchScopeSet = new Set([
+          ...collectScopeIdsInExpr(arg.result),
+          ...(nestedCase ? nestedCase.subqueryScopeIds : [])
+        ]);
+        const branchScopeIds = Array.from(branchScopeSet);
+
+        resultRefs.forEach(r => allRefs.push(r));
+        branchScopeIds.forEach(id => allScopeIds.add(id));
+
+        branches.push({
+          type: 'ELSE',
+          condText: null,
+          resultText,
+          nestedCase,
+          condRefs: [],
+          resultRefs,
+          subqueryScopeIds: branchScopeIds
+        });
+      }
+    });
+  }
+
+  return {
+    branchCount,
+    maxDepth,
+    subjectText,
+    branches,
+    referencedColumns: deduplicateColumnRefs(allRefs),
+    subqueryScopeIds: Array.from(allScopeIds)
+  };
 }
 
 /**
@@ -455,12 +897,14 @@ function resolveTableForColumn(columnName, queryTables, dbmlSchemas) {
  * @param {Map<string, Object>} [outerTablesMap] - 親スコープのテーブルマップ（相関サブクエリ検知用）
  * @returns {Object} { tables, joins, selectColumns, whereConditions }
  */
-function parseSelectChain(rootSelectAst, context, scopePrefix = 'main', outerTablesMap = null) {
+function parseSelectChain(rootSelectAst, context, scopePrefix = 'main', outerTablesMap = null, containerScopeId = scopePrefix) {
   const combined = {
     tables: [],
     joins: [],
     selectColumns: [],
-    whereConditions: []
+    whereConditions: [],
+    selectRefs: [],
+    otherUsedRefs: []
   };
 
   let curr = rootSelectAst;
@@ -468,7 +912,8 @@ function parseSelectChain(rootSelectAst, context, scopePrefix = 'main', outerTab
 
   while (curr && curr.type === 'select') {
     const branchScope = branchIdx === 0 ? scopePrefix : `${scopePrefix}_u${branchIdx}`;
-    const branchResult = parseSelectAst(curr, context, branchScope, outerTablesMap);
+    // 日本語コメント: UNION ブランチでもノードIDの一意性を保ちつつ、所属コンテナスコープID (containerScopeId) を引き継ぐ
+    const branchResult = parseSelectAst(curr, context, branchScope, outerTablesMap, containerScopeId);
 
     branchResult.tables.forEach(t => {
       if (!combined.tables.some(existing => existing.id === t.id)) {
@@ -480,6 +925,8 @@ function parseSelectChain(rootSelectAst, context, scopePrefix = 'main', outerTab
 
     // SELECT 列は先頭ブランチを主軸としつつ、全ブランチのカラム使用フラグ用にマージ
     branchResult.selectColumns.forEach(c => combined.selectColumns.push(c));
+    branchResult.selectRefs.forEach(r => combined.selectRefs.push(r));
+    branchResult.otherUsedRefs.forEach(r => combined.otherUsedRefs.push(r));
 
     curr = curr._next || null;
     branchIdx++;
@@ -494,14 +941,16 @@ function parseSelectChain(rootSelectAst, context, scopePrefix = 'main', outerTab
  * @param {Object} context - 共有コンテキスト
  * @param {string} scopePrefix - スコープ識別子
  * @param {Map<string, Object>} [outerTablesMap] - 親スコープのテーブルマップ（相関サブクエリ用）
- * @returns {Object} { tables, joins, selectColumns, whereConditions }
+ * @returns {Object} { tables, joins, selectColumns, whereConditions, selectRefs, otherUsedRefs }
  */
-function parseSelectAst(selectAst, context, scopePrefix = 'main', outerTablesMap = null) {
+function parseSelectAst(selectAst, context, scopePrefix = 'main', outerTablesMap = null, containerScopeId = scopePrefix) {
   const result = {
     tables: [],
     joins: [],
     selectColumns: [],
-    whereConditions: []
+    whereConditions: [],
+    selectRefs: [],
+    otherUsedRefs: []
   };
 
   if (!selectAst || selectAst.type !== 'select') {
@@ -518,11 +967,24 @@ function parseSelectAst(selectAst, context, scopePrefix = 'main', outerTablesMap
         const innerSelect = fromItem.expr.ast || fromItem.expr;
         const subAlias = fromItem.as || `sub_${idx + 1}`;
         const subId = `${scopePrefix}_sub_${subAlias}`;
+        // 日本語コメント: インラインビュー用の一意なサブクエリスコープIDを発行し階層登録
+        context.subquerySeq = (context.subquerySeq || 0) + 1;
+        const subScopeId = `sub_${context.subquerySeq}`;
+        if (Array.isArray(context.scopes)) {
+          context.scopes.push({
+            id: subScopeId,
+            type: 'subquery',
+            subType: 'FROM',
+            title: subAlias,
+            contextLabel: subAlias,
+            parentScopeId: containerScopeId
+          });
+        }
 
-        // インラインビュー内側のクエリ（UNION含む）を再帰解析
-        const innerResult = parseSelectChain(innerSelect, context, subId, outerTablesMap);
+        // インラインビュー内側のクエリ（UNION含む）を新サブクエリスコープ内で再帰解析
+        const innerResult = parseSelectChain(innerSelect, context, subId, outerTablesMap, subScopeId);
 
-        // インラインビューの仮想ノードを生成
+        // インラインビューの仮想ノード（出力ポートカード）を生成し、同スコープ内の右端に所属させる
         const virtualColumns = innerResult.selectColumns.map(col => ({
           name: col.alias || col.columnName,
           alias: col.alias || col.columnName,
@@ -533,6 +995,8 @@ function parseSelectAst(selectAst, context, scopePrefix = 'main', outerTablesMap
 
         const subNode = {
           id: subId,
+          scopeId: subScopeId,
+          subqueryScopeId: subScopeId,
           type: 'subquery',
           schema: null,
           name: `(SubQuery: ${subAlias})`,
@@ -546,22 +1010,29 @@ function parseSelectAst(selectAst, context, scopePrefix = 'main', outerTablesMap
         result.tables.push(subNode);
         activeTablesMap.set(subAlias.toLowerCase(), subNode);
 
-        // 内側で生成されたテーブル・結合・WHERE条件もマージ
+        // 内側で生成されたテーブル・結合・WHERE条件・参照リストもマージ
         innerResult.tables.forEach(t => result.tables.push(t));
         innerResult.joins.forEach(j => result.joins.push(j));
         innerResult.whereConditions.forEach(w => result.whereConditions.push(w));
+        innerResult.selectRefs.forEach(r => result.selectRefs.push(r));
+        innerResult.otherUsedRefs.forEach(r => result.otherUsedRefs.push(r));
 
-        // インラインビューへのデータ供給パイプライン線を生成
+        // インラインビュー内の各テーブルから出力ポートカード(subNode)へのデータ供給パイプライン線を生成
         innerResult.tables.forEach(srcTable => {
           result.joins.push({
             id: `flow_${srcTable.id}_to_${subId}`,
+            scopeId: subScopeId,
+            subqueryScopeId: subScopeId,
+            leftTableId: srcTable.id,
             leftTableAlias: srcTable.alias,
             leftColumn: '',
+            rightTableId: subId,
             rightTableAlias: subAlias,
             rightColumn: '',
             joinType: 'SUBQUERY_SOURCE',
             condition: t('queryVis.condDataExtract'),
-            isPipeline: true
+            isPipeline: true,
+            referencedColumns: []
           });
         });
       }
@@ -623,6 +1094,7 @@ function parseSelectAst(selectAst, context, scopePrefix = 'main', outerTablesMap
 
         const tableNode = {
           id: tableId,
+          scopeId: containerScopeId,
           type: isCteRef ? 'cte_ref' : 'table',
           schema: schema,
           name: tableName,
@@ -638,18 +1110,32 @@ function parseSelectAst(selectAst, context, scopePrefix = 'main', outerTablesMap
         result.tables.push(tableNode);
         activeTablesMap.set(alias.toLowerCase(), tableNode);
 
-        // CTE参照の場合は、元のCTEノードからのデータパイプライン線を引く
+        // 日本語コメント: CTE参照の場合は、元のCTEスコープコンテナからのフロー線 (CTE_FLOW) を引く
+        // 再帰CTEによる自己参照（同一CTEスコープ内の参照）は循環防止のため CTE_FLOW を生成しない
         if (isCteRef && cteDef) {
-          result.joins.push({
-            id: `flow_${cteDef.id}_to_${tableId}`,
-            leftTableAlias: cteDef.alias,
-            leftColumn: '',
-            rightTableAlias: alias,
-            rightColumn: '',
-            joinType: 'CTE_PIPELINE',
-            condition: t('queryVis.condCteRef'),
-            isPipeline: true
-          });
+          const isSelfRecursive = containerScopeId === cteDef.id
+            || scopePrefix === cteDef.id
+            || scopePrefix.startsWith(`${cteDef.id}_`);
+          if (!isSelfRecursive) {
+            if (cteDef.scopeObj && Array.isArray(cteDef.scopeObj.targetRefIds)) {
+              cteDef.scopeObj.targetRefIds.push(tableId);
+            }
+            result.joins.push({
+              id: `flow_${cteDef.id}_to_${tableId}`,
+              scopeId: containerScopeId,
+              sourceScopeId: cteDef.id,
+              leftTableId: cteDef.id,
+              leftTableAlias: cteDef.name,
+              leftColumn: '',
+              rightTableId: tableId,
+              rightTableAlias: alias,
+              rightColumn: '',
+              joinType: 'CTE_FLOW',
+              condition: t('queryVis.condCteRef'),
+              isPipeline: true,
+              referencedColumns: []
+            });
+          }
         }
       }
 
@@ -707,15 +1193,30 @@ function parseSelectAst(selectAst, context, scopePrefix = 'main', outerTablesMap
           leftAlias = prevTable ? prevTable.alias : '';
         }
 
+        // 日本語コメント: 明示的JOINの左右テーブルIDおよびON句内の全カラム参照をASTベースで解決
+        const leftNode = leftAlias ? activeTablesMap.get(leftAlias.toLowerCase()) : null;
+        const rightNode = rightAlias ? activeTablesMap.get(rightAlias.toLowerCase()) : null;
+        const joinScopeMap = new Map(outerTablesMap || []);
+        for (const [k, v] of activeTablesMap.entries()) {
+          joinScopeMap.set(k, v);
+        }
+        const onReferencedColumns = fromItem.on
+          ? extractResolvedColumnRefs(fromItem.on, activeTablesMap, joinScopeMap, context.schemaData)
+          : [];
+
         result.joins.push({
           id: `join_${leftAlias}_${rightAlias}_${idx}`,
+          scopeId: containerScopeId,
+          leftTableId: leftNode ? leftNode.id : '',
           leftTableAlias: leftAlias,
           leftColumn: leftCol,
+          rightTableId: rightNode ? rightNode.id : '',
           rightTableAlias: rightAlias,
           rightColumn: rightCol,
           joinType: joinType,
           condition: onCond,
-          isImplicit: false
+          isImplicit: false,
+          referencedColumns: onReferencedColumns
         });
       }
     });
@@ -734,9 +1235,12 @@ function parseSelectAst(selectAst, context, scopePrefix = 'main', outerTablesMap
       selectAst.where,
       result.whereConditions,
       implicitJoins,
+      activeTablesMap,
       combinedScopeMap,
       context.oracleOuterMarkers,
-      false
+      false,
+      containerScopeId,
+      context.schemaData
     );
     implicitJoins.forEach((impJoin, idx) => {
       impJoin.id = `implicit_join_${scopePrefix}_${impJoin.leftTableAlias}_${impJoin.rightTableAlias}_${idx}`;
@@ -751,105 +1255,262 @@ function parseSelectAst(selectAst, context, scopePrefix = 'main', outerTablesMap
     });
   }
 
-  // HAVING 句の解析
+  // HAVING 句の解析（条件表示用リストと otherUsedRefs への構造化参照抽出）
   if (selectAst.having) {
     const havingStr = exprToString(selectAst.having);
+    const havingRefs = extractResolvedColumnRefs(
+      selectAst.having,
+      activeTablesMap,
+      combinedScopeMap,
+      context.schemaData
+    );
+    havingRefs.forEach(r => result.otherUsedRefs.push(r));
     if (havingStr) {
       result.whereConditions.push({
+        targetTableId: '',
         targetAlias: 'HAVING',
-        condition: `HAVING ${havingStr}`
+        scopeId: containerScopeId,
+        condition: `HAVING ${havingStr}`,
+        referencedColumns: havingRefs
       });
     }
   }
 
-  // 3. WHERE 句・SELECT 句に含まれる相関・非相関サブクエリを展開
+  // 3. WHERE 句・SELECT 句・CASE 式に含まれる相関・非相関サブクエリを展開
   const subqueriesToExpand = [];
   if (selectAst.where) {
-    extractSubqueriesFromExpr(selectAst.where, subqueriesToExpand, 'WHERE');
+    extractSubqueriesFromExpr(selectAst.where, subqueriesToExpand, {
+      subType: 'WHERE',
+      contextLabel: 'WHERE',
+      columnAlias: ''
+    });
   }
   if (Array.isArray(selectAst.columns)) {
-    selectAst.columns.forEach(col => {
+    selectAst.columns.forEach((col, cIdx) => {
       if (col && col.expr) {
-        extractSubqueriesFromExpr(col.expr, subqueriesToExpand, col.as ? `SELECT ${col.as}` : 'SELECT');
+        const colAlias = col.as ? String(col.as) : '';
+        extractSubqueriesFromExpr(col.expr, subqueriesToExpand, {
+          subType: 'SELECT',
+          contextLabel: colAlias || `#${cIdx + 1}`,
+          columnAlias: colAlias
+        });
       }
     });
   }
 
+  // 日本語コメント: Step 3 で発行した sub_x スコープIDとサブクエリASTの対応表（Step 4 CASE解析と連携）
+  const subqueryScopeIdMap = new Map();
+
   subqueriesToExpand.forEach((sq, sqIdx) => {
     const subScope = `${scopePrefix}_exprsub_${sqIdx + 1}`;
-    const sqResult = parseSelectChain(sq.ast, context, subScope, combinedScopeMap);
+    // 日本語コメント: サブクエリ用の一意なスコープIDを発行し、コンテキスト種別・親スコープを登録
+    context.subquerySeq = (context.subquerySeq || 0) + 1;
+    const subScopeId = `sub_${context.subquerySeq}`;
+    if (sq.ast) {
+      subqueryScopeIdMap.set(sq.ast, subScopeId);
+    }
+    const subType = sq.subType || 'WHERE';
+    const ctxLabel = sq.contextLabel || subType;
+    const scopeTitle = (subType === 'SELECT' || subType === 'CASE_WHEN' || subType === 'CASE_THEN')
+      ? (sq.columnAlias || ctxLabel || `#${sqIdx + 1}`)
+      : (ctxLabel || `#${sqIdx + 1}`);
+
+    if (Array.isArray(context.scopes)) {
+      context.scopes.push({
+        id: subScopeId,
+        type: 'subquery',
+        subType,
+        title: scopeTitle,
+        contextLabel: ctxLabel,
+        parentScopeId: containerScopeId
+      });
+    }
+
+    const sqResult = parseSelectChain(sq.ast, context, subScope, combinedScopeMap, subScopeId);
 
     sqResult.tables.forEach(t => result.tables.push(t));
-    sqResult.joins.forEach(j => result.joins.push(j));
+    sqResult.joins.forEach(j => {
+      // 日本語コメント: Step 4 連携用に相関リンクへサブクエリスコープIDを紐付け
+      if (j.isSubqueryRef && !j.subqueryScopeId) {
+        j.subqueryScopeId = subScopeId;
+      }
+      result.joins.push(j);
+    });
     sqResult.whereConditions.forEach(w => result.whereConditions.push(w));
+    sqResult.selectRefs.forEach(r => result.selectRefs.push(r));
+    sqResult.otherUsedRefs.forEach(r => result.otherUsedRefs.push(r));
 
     // 相関リンクがまだ1本もない非相関サブクエリの場合は、親の主テーブルと参考リンクを結ぶ
     const hasCorrelated = sqResult.joins.some(j => j.isSubqueryRef);
     if (!hasCorrelated && sqResult.tables.length > 0 && result.tables.length > 0) {
       const parentAnchor = Array.from(activeTablesMap.values())[0] || result.tables[0];
       const childAnchor = sqResult.tables[0];
-      if (parentAnchor && childAnchor && parentAnchor.alias.toLowerCase() !== childAnchor.alias.toLowerCase()) {
+      if (parentAnchor && childAnchor && parentAnchor.id !== childAnchor.id) {
         result.joins.push({
           id: `subref_${subScope}`,
+          scopeId: containerScopeId,
+          subqueryScopeId: subScopeId,
+          leftTableId: parentAnchor.id,
           leftTableAlias: parentAnchor.alias,
           leftColumn: '',
+          rightTableId: childAnchor.id,
           rightTableAlias: childAnchor.alias,
           rightColumn: '',
-          joinType: `SUBQUERY (${sq.contextLabel || 'REF'})`,
-          condition: t('queryVis.condSubqueryRef', { ctx: sq.contextLabel || 'SUBQUERY' }),
-          isSubqueryRef: true
+          joinType: `SUBQUERY (${ctxLabel || 'REF'})`,
+          condition: t('queryVis.condSubqueryRef', { ctx: ctxLabel || 'SUBQUERY' }),
+          isSubqueryRef: true,
+          referencedColumns: []
         });
       }
     }
   });
 
+  // 日本語コメント: サブクエリスコープID確定後に、WHERE条件内のCASE式構造(caseInfo)を解析・付与
+  result.whereConditions.forEach(w => {
+    if (!w || !w._ast) return;
+    const caseAst = findCaseAst(w._ast);
+    if (caseAst) {
+      w.caseInfo = extractCaseStructure(caseAst, activeTablesMap, combinedScopeMap, context.schemaData, subqueryScopeIdMap);
+    }
+    delete w._ast;
+  });
+
   // 4. SELECT カラムの抽出 ＆ 無修飾カラムの自動逆引き解決
+  const selectOutputAliases = new Set();
   if (selectAst.columns) {
     if (selectAst.columns === '*') {
+      // 日本語コメント: スコープ内の全テーブルに対して * 選択を登録
+      for (const tNode of activeTablesMap.values()) {
+        result.selectRefs.push({ tableId: tNode.id, tableAlias: tNode.alias, columnName: '*' });
+      }
       result.selectColumns.push({
+        tableId: '',
         tableAlias: '',
         columnName: '*',
         alias: '*',
-        fullExpr: '*'
+        scopeId: containerScopeId,
+        fullExpr: '*',
+        referencedColumns: []
       });
     } else if (Array.isArray(selectAst.columns)) {
       selectAst.columns.forEach(col => {
         if (!col.expr) return;
+        if (col.as) {
+          selectOutputAliases.add(String(col.as).toLowerCase());
+        }
 
         const expr = col.expr;
+        let tableId = '';
         let tableAlias = '';
         let columnName = '';
+        let referencedColumns = [];
 
         if (expr.type === 'column_ref') {
           tableAlias = expr.table || '';
-          columnName = typeof expr.column === 'object' ? exprToString(expr.column) : (expr.column || '');
+          columnName = extractColumnName(expr.column);
 
-          if (!tableAlias && context.schemaData) {
-            const resolvedAlias = resolveTableForColumn(columnName, result.tables, context.schemaData);
-            if (resolvedAlias) {
-              tableAlias = resolvedAlias;
+          if (tableAlias) {
+            const tNode = combinedScopeMap.get(tableAlias.toLowerCase());
+            if (tNode) {
+              tableId = tNode.id;
+              tableAlias = tNode.alias;
+            }
+            if (columnName && !PSEUDO_COLUMNS.has(columnName.toLowerCase())) {
+              referencedColumns.push({ tableId, tableAlias, columnName });
+            }
+          } else {
+            const resolvedNode = resolveUnqualifiedColumnRef(
+              columnName,
+              activeTablesMap,
+              combinedScopeMap,
+              context.schemaData
+            );
+            if (resolvedNode) {
+              tableId = resolvedNode.id;
+              tableAlias = resolvedNode.alias;
+              referencedColumns.push({ tableId, tableAlias, columnName });
             }
           }
         } else if (expr.type === 'star') {
           tableAlias = expr.table || '';
           columnName = '*';
+          if (tableAlias) {
+            const tNode = combinedScopeMap.get(tableAlias.toLowerCase());
+            if (tNode) {
+              tableId = tNode.id;
+              tableAlias = tNode.alias;
+            }
+            referencedColumns.push({ tableId, tableAlias, columnName: '*' });
+          } else {
+            for (const tNode of activeTablesMap.values()) {
+              referencedColumns.push({ tableId: tNode.id, tableAlias: tNode.alias, columnName: '*' });
+            }
+          }
         } else {
+          // 日本語コメント: CASE式や関数呼び出し等に含まれる全カラム参照を構造化リストに収集
           columnName = exprToString(expr);
-          const refs = extractColumnRefsFromExpr(expr, []);
-          if (refs.length > 0 && refs[0].table) {
-            tableAlias = refs[0].table;
+          referencedColumns = extractResolvedColumnRefs(
+            expr,
+            activeTablesMap,
+            combinedScopeMap,
+            context.schemaData
+          );
+          const firstResolved = referencedColumns.find(r => r.tableId) || referencedColumns[0];
+          if (firstResolved) {
+            tableId = firstResolved.tableId;
+            tableAlias = firstResolved.tableAlias;
           }
         }
 
+        referencedColumns.forEach(r => result.selectRefs.push(r));
+
+        // 日本語コメント: SELECT式にCASE文が含まれる場合は分岐構造(caseInfo)を解析・付与
+        const caseAst = findCaseAst(expr);
+        const caseInfo = caseAst
+          ? extractCaseStructure(caseAst, activeTablesMap, combinedScopeMap, context.schemaData, subqueryScopeIdMap)
+          : null;
+
         const colAlias = col.as || columnName;
         result.selectColumns.push({
-          tableAlias: tableAlias,
-          columnName: columnName,
+          tableId,
+          tableAlias,
+          columnName,
           alias: colAlias,
-          fullExpr: col.as ? `${tableAlias ? tableAlias + '.' : ''}${columnName} AS ${col.as}` : `${tableAlias ? tableAlias + '.' : ''}${columnName}`
+          scopeId: containerScopeId,
+          fullExpr: col.as ? `${tableAlias ? tableAlias + '.' : ''}${columnName} AS ${col.as}` : `${tableAlias ? tableAlias + '.' : ''}${columnName}`,
+          referencedColumns,
+          caseInfo
         });
       });
     }
+  }
+
+  // 5. GROUP BY / ORDER BY 句のカラム参照を AST から抽出（otherUsedRefs へ収集）
+  const groupByItems = Array.isArray(selectAst.groupby)
+    ? selectAst.groupby
+    : (selectAst.groupby && Array.isArray(selectAst.groupby.columns) ? selectAst.groupby.columns : []);
+  groupByItems.forEach(gItem => {
+    const gRefs = extractResolvedColumnRefs(
+      gItem,
+      activeTablesMap,
+      combinedScopeMap,
+      context.schemaData
+    );
+    gRefs.forEach(r => result.otherUsedRefs.push(r));
+  });
+
+  if (Array.isArray(selectAst.orderby)) {
+    selectAst.orderby.forEach(oItem => {
+      const oExpr = (oItem && oItem.expr) ? oItem.expr : oItem;
+      const oRefs = extractResolvedColumnRefs(
+        oExpr,
+        activeTablesMap,
+        combinedScopeMap,
+        context.schemaData,
+        { selectOutputAliases, isOrderBy: true }
+      );
+      oRefs.forEach(r => result.otherUsedRefs.push(r));
+    });
   }
 
   return result;
@@ -870,8 +1531,11 @@ export function parseSqlQuery(sqlString, options = {}) {
   const result = {
     tables: [],
     joins: [],
+    scopes: [],
     selectColumns: [],
     whereConditions: [],
+    allSelectRefs: [],
+    otherUsedRefs: [],
     error: null
   };
 
@@ -923,10 +1587,12 @@ export function parseSqlQuery(sqlString, options = {}) {
       schemaData,
       defaultSchema,
       cteMap: new Map(),
-      oracleOuterMarkers
+      oracleOuterMarkers,
+      scopes: result.scopes,
+      subquerySeq: 0
     };
 
-    // 1. WITH 句 (CTE: 共通テーブル式) の先行再帰解析
+    // 1. WITH 句 (CTE: 共通テーブル式) の先行再帰解析（スコープコンテナ化）
     if (queryAst.with && Array.isArray(queryAst.with)) {
       queryAst.with.forEach((cteItem, idx) => {
         const cteName = (cteItem.name && (cteItem.name.value || cteItem.name)) || `cte_${idx + 1}`;
@@ -934,7 +1600,29 @@ export function parseSqlQuery(sqlString, options = {}) {
         const cteId = `cte_${cteName}`;
 
         if (cteSelectAst) {
-          const cteResult = parseSelectChain(cteSelectAst, context, cteId);
+          // 日本語コメント: CTE を仮想ノードではなく独立したスコープコンテナとして登録
+          const scopeObj = {
+            id: cteId,
+            type: 'cte',
+            title: cteName,
+            parentScopeId: 'main',
+            targetRefIds: []
+          };
+          result.scopes.push(scopeObj);
+
+          // 再帰CTEの自己参照を検知できるよう解析前に仮登録
+          const cteInfo = {
+            id: cteId,
+            name: cteName,
+            alias: cteName,
+            columns: [],
+            innerAst: cteSelectAst,
+            sourceTableIds: [],
+            scopeObj
+          };
+          context.cteMap.set(cteName.toLowerCase(), cteInfo);
+
+          const cteResult = parseSelectChain(cteSelectAst, context, cteId, null, cteId);
 
           const virtualColumns = cteResult.selectColumns.map(col => ({
             name: col.alias || col.columnName,
@@ -944,39 +1632,22 @@ export function parseSqlQuery(sqlString, options = {}) {
             isOutput: true
           }));
 
-          const cteNode = {
-            id: cteId,
-            type: 'cte',
-            schema: null,
-            name: cteName,
-            alias: cteName,
-            label: `${cteName} [WITH]`,
-            columns: virtualColumns,
-            innerAst: cteSelectAst,
-            sourceTableIds: cteResult.tables.map(t => t.id)
-          };
+          cteInfo.columns = virtualColumns;
+          cteInfo.sourceTableIds = cteResult.tables.map(t => t.id);
 
-          result.tables.push(cteNode);
-          context.cteMap.set(cteName.toLowerCase(), cteNode);
+          // 再帰CTE内で自身を参照した cte_ref カードのカラム定義を補完
+          cteResult.tables.forEach(tbl => {
+            if (tbl.type === 'cte_ref' && tbl.name.toLowerCase() === cteName.toLowerCase() && (!tbl.columns || tbl.columns.length === 0)) {
+              tbl.columns = virtualColumns.map(c => ({ ...c }));
+            }
+          });
 
-          // CTE内側で参照されているテーブル・結合・WHERE条件もマージ
+          // CTE内側で参照されているテーブル・結合・WHERE条件・使用参照リストをマージ
           cteResult.tables.forEach(t => result.tables.push(t));
           cteResult.joins.forEach(j => result.joins.push(j));
           cteResult.whereConditions.forEach(w => result.whereConditions.push(w));
-
-          // 元テーブルからCTEへのデータ集約線を生成
-          cteResult.tables.forEach(srcTable => {
-            result.joins.push({
-              id: `flow_${srcTable.id}_to_${cteId}`,
-              leftTableAlias: srcTable.alias,
-              leftColumn: '',
-              rightTableAlias: cteName,
-              rightColumn: '',
-              joinType: 'CTE_SOURCE',
-              condition: t('queryVis.condWithAggregate'),
-              isPipeline: true
-            });
-          });
+          cteResult.selectRefs.forEach(r => result.allSelectRefs.push(r));
+          cteResult.otherUsedRefs.forEach(r => result.otherUsedRefs.push(r));
         }
       });
     }
@@ -993,6 +1664,8 @@ export function parseSqlQuery(sqlString, options = {}) {
     mainResult.joins.forEach(j => result.joins.push(j));
     result.selectColumns = mainResult.selectColumns;
     mainResult.whereConditions.forEach(w => result.whereConditions.push(w));
+    mainResult.selectRefs.forEach(r => result.allSelectRefs.push(r));
+    mainResult.otherUsedRefs.forEach(r => result.otherUsedRefs.push(r));
 
     // Oracle (+) 演算子が含まれる場合、該当する結合を OUTER_JOIN として注記
     if (hasOracleOuterJoin) {
@@ -1019,74 +1692,134 @@ export function parseSqlQuery(sqlString, options = {}) {
 }
 
 /**
- * クエリ解析結果の全カラムに対して、SELECT / JOIN / WHERE での使用状態フラグを付与します。
- * スキーマにカラムが存在しない場合でも、クエリ内で参照されているカラムを自動生成します。
+ * クエリ解析結果の全カラムに対して、SELECT / JOIN / WHERE / その他句での使用状態フラグを付与します。
+ * AST走査時に収集した構造化参照リストに基づき table.id ごとに判定し、
+ * DBML未定義オブジェクト（VIEW / SYNONYM等）のカラムも漏れなく抽出・構築します。
  * @param {Object} result 
  */
 function decorateColumnsWithUsageFlags(result) {
-  const selectColsByTable = new Map();
-  (result.selectColumns || []).forEach(c => {
-    const alias = (c.tableAlias || '').toLowerCase();
-    if (!selectColsByTable.has(alias)) selectColsByTable.set(alias, new Set());
-    selectColsByTable.get(alias).add((c.columnName || '').toLowerCase());
+  if (!result || !Array.isArray(result.tables)) return;
+
+  // 日本語コメント: フォールバック等で tableId が空の参照向けに alias -> table.id 群の逆引きマップを用意
+  const aliasToIds = new Map();
+  result.tables.forEach(t => {
+    if (!t || !t.id) return;
+    const aKey = (t.alias || '').toLowerCase();
+    if (!aliasToIds.has(aKey)) aliasToIds.set(aKey, []);
+    aliasToIds.get(aKey).push(t.id);
   });
 
-  const joinColsByTable = new Map();
-  (result.joins || []).forEach(j => {
-    if (j.leftTableAlias && j.leftColumn) {
-      const alias = j.leftTableAlias.toLowerCase();
-      if (!joinColsByTable.has(alias)) joinColsByTable.set(alias, new Set());
-      joinColsByTable.get(alias).add(j.leftColumn.toLowerCase());
-    }
-    if (j.rightTableAlias && j.rightColumn) {
-      const alias = j.rightTableAlias.toLowerCase();
-      if (!joinColsByTable.has(alias)) joinColsByTable.set(alias, new Set());
-      joinColsByTable.get(alias).add(j.rightColumn.toLowerCase());
-    }
-    // condition 文字列から table.column パターンを抽出
-    if (j.condition) {
-      const matches = j.condition.matchAll(/([a-zA-Z0-9_$]+)\.([a-zA-Z0-9_$]+)/g);
-      for (const m of matches) {
-        const alias = m[1].toLowerCase();
-        const col = m[2].toLowerCase();
-        if (!joinColsByTable.has(alias)) joinColsByTable.set(alias, new Set());
-        joinColsByTable.get(alias).add(col);
+  /** @type {Map<string, Map<string, string>>} */
+  const selectColsByTableId = new Map();
+  /** @type {Map<string, Map<string, string>>} */
+  const joinColsByTableId = new Map();
+  /** @type {Map<string, Map<string, string>>} */
+  const whereColsByTableId = new Map();
+  /** @type {Map<string, Map<string, string>>} */
+  const caseColsByTableId = new Map();
+  /** @type {Map<string, Map<string, string>>} */
+  const otherColsByTableId = new Map();
+
+  const registerRef = (targetMap, tableId, tableAlias, colName) => {
+    if (!colName) return;
+    const cLower = String(colName).toLowerCase();
+    if (tableId) {
+      if (!targetMap.has(tableId)) targetMap.set(tableId, new Map());
+      if (!targetMap.get(tableId).has(cLower)) {
+        targetMap.get(tableId).set(cLower, String(colName));
       }
+      return;
     }
-  });
-
-  const whereColsByTable = new Map();
-  (result.whereConditions || []).forEach(w => {
-    const alias = (w.targetAlias || '').toLowerCase();
-    if (!whereColsByTable.has(alias)) whereColsByTable.set(alias, new Set());
-    if (w.condition) {
-      const matches = w.condition.matchAll(/(?:([a-zA-Z0-9_$]+)\.)?([a-zA-Z0-9_$]+)/g);
-      for (const m of matches) {
-        const tAlias = m[1] ? m[1].toLowerCase() : alias;
-        const col = m[2].toLowerCase();
-        if (col.length > 1 && !['and', 'or', 'in', 'is', 'not', 'null', 'like', 'case', 'when', 'then', 'else', 'end', 'having'].includes(col)) {
-          if (!whereColsByTable.has(tAlias)) whereColsByTable.set(tAlias, new Set());
-          whereColsByTable.get(tAlias).add(col);
+    if (tableAlias) {
+      const ids = aliasToIds.get(String(tableAlias).toLowerCase()) || [];
+      ids.forEach(id => {
+        if (!targetMap.has(id)) targetMap.set(id, new Map());
+        if (!targetMap.get(id).has(cLower)) {
+          targetMap.get(id).set(cLower, String(colName));
         }
-      }
+      });
+    }
+  };
+
+  // 1. SELECT 句の構造化参照を収集
+  const selectSource = (Array.isArray(result.allSelectRefs) && result.allSelectRefs.length > 0)
+    ? result.allSelectRefs
+    : (result.selectColumns || []);
+  selectSource.forEach(item => {
+    if (!item) return;
+    if (Array.isArray(item.referencedColumns) && item.referencedColumns.length > 0) {
+      item.referencedColumns.forEach(ref => registerRef(selectColsByTableId, ref.tableId, ref.tableAlias, ref.columnName));
+    } else if (item.columnName) {
+      registerRef(selectColsByTableId, item.tableId, item.tableAlias, item.columnName);
+    }
+  });
+
+  // 2. JOIN ON 句 / 暗黙JOIN の構造化参照を収集
+  (result.joins || []).forEach(j => {
+    if (!j) return;
+    if (j.leftColumn && (j.leftTableId || j.leftTableAlias)) {
+      registerRef(joinColsByTableId, j.leftTableId, j.leftTableAlias, j.leftColumn);
+    }
+    if (j.rightColumn && (j.rightTableId || j.rightTableAlias)) {
+      registerRef(joinColsByTableId, j.rightTableId, j.rightTableAlias, j.rightColumn);
+    }
+    if (Array.isArray(j.referencedColumns)) {
+      j.referencedColumns.forEach(ref => registerRef(joinColsByTableId, ref.tableId, ref.tableAlias, ref.columnName));
+    }
+  });
+
+  // 3. WHERE 句の構造化参照を収集（HAVING は otherUsed 側で処理）
+  (result.whereConditions || []).forEach(w => {
+    if (!w || String(w.targetAlias || '').toUpperCase() === 'HAVING') return;
+    if (Array.isArray(w.referencedColumns)) {
+      w.referencedColumns.forEach(ref => registerRef(whereColsByTableId, ref.tableId, ref.tableAlias, ref.columnName));
+    }
+  });
+
+  // 4. GROUP BY / HAVING / ORDER BY の構造化参照を収集
+  (result.otherUsedRefs || []).forEach(ref => {
+    if (!ref) return;
+    registerRef(otherColsByTableId, ref.tableId, ref.tableAlias, ref.columnName);
+  });
+
+  // 5. CASE 式内で参照されたカラムを収集 (isCaseRef フラグ用)
+  (result.selectColumns || []).forEach(sel => {
+    if (sel && sel.caseInfo && Array.isArray(sel.caseInfo.referencedColumns)) {
+      sel.caseInfo.referencedColumns.forEach(ref => registerRef(caseColsByTableId, ref.tableId, ref.tableAlias, ref.columnName));
+    }
+  });
+  (result.whereConditions || []).forEach(w => {
+    if (w && w.caseInfo && Array.isArray(w.caseInfo.referencedColumns)) {
+      w.caseInfo.referencedColumns.forEach(ref => registerRef(caseColsByTableId, ref.tableId, ref.tableAlias, ref.columnName));
     }
   });
 
   result.tables.forEach(table => {
-    const aliasLower = table.alias.toLowerCase();
-    const selSet = selectColsByTable.get(aliasLower) || new Set();
-    const isStarSelect = selSet.has('*') || (selectColsByTable.get('') && selectColsByTable.get('').has('*'));
-    const joinSet = joinColsByTable.get(aliasLower) || new Set();
-    const whereSet = whereColsByTable.get(aliasLower) || new Set();
+    if (!table) return;
+    const tId = table.id || '';
+    const selMap = selectColsByTableId.get(tId) || new Map();
+    const isStarSelect = selMap.has('*');
+    const joinMap = joinColsByTableId.get(tId) || new Map();
+    const whereMap = whereColsByTableId.get(tId) || new Map();
+    const caseMap = caseColsByTableId.get(tId) || new Map();
+    const otherMap = otherColsByTableId.get(tId) || new Map();
 
-    // スキーマからカラムが取得できなかった場合でも、クエリ内で使われているカラムを自動追加
+    // 日本語コメント: DBML未定義オブジェクト（VIEW / SYN 等）の場合、全句から抽出された使用カラムを漏れなく構築（型名は空文字）
     if (!table.columns || table.columns.length === 0) {
-      const inferredColNames = new Set([...selSet, ...joinSet, ...whereSet]);
-      inferredColNames.delete('*');
-      table.columns = Array.from(inferredColNames).map(colName => ({
+      const mergedCols = new Map();
+      [selMap, joinMap, whereMap, caseMap, otherMap].forEach(m => {
+        for (const [cLower, origName] of m.entries()) {
+          if (cLower === '*' || PSEUDO_COLUMNS.has(cLower)) continue;
+          if (!mergedCols.has(cLower)) {
+            mergedCols.set(cLower, origName);
+          }
+        }
+      });
+
+      table.columns = Array.from(mergedCols.values()).map(colName => ({
         name: colName,
         alias: colName,
-        type: 'VARCHAR2',
+        type: '',
         note: '',
         isPk: false
       }));
@@ -1095,9 +1828,11 @@ function decorateColumnsWithUsageFlags(result) {
     // 各カラムにフラグを設定
     table.columns.forEach(col => {
       const cLower = (col.name || '').toLowerCase();
-      col.isSelect = Boolean(isStarSelect || selSet.has(cLower));
-      col.isJoin = Boolean(joinSet.has(cLower));
-      col.isWhere = Boolean(whereSet.has(cLower));
+      col.isSelect = Boolean(isStarSelect || selMap.has(cLower));
+      col.isJoin = Boolean(joinMap.has(cLower));
+      col.isWhere = Boolean(whereMap.has(cLower));
+      col.isCaseRef = Boolean(caseMap.has(cLower));
+      col.isOtherUsed = Boolean(otherMap.has(cLower));
     });
   });
 }
@@ -1109,9 +1844,18 @@ function decorateColumnsWithUsageFlags(result) {
  * @param {Array<Object>} schemaData 
  */
 function fallbackRegexParse(sql, result, schemaData) {
+  if (!result) return;
+  result.tables = result.tables || [];
+  result.joins = result.joins || [];
+  result.scopes = result.scopes || [];
+  result.selectColumns = result.selectColumns || [];
+  result.whereConditions = result.whereConditions || [];
+  result.allSelectRefs = result.allSelectRefs || [];
+  result.otherUsedRefs = result.otherUsedRefs || [];
+
   // カンマ区切りおよびJOINを含む全テーブル名を簡易抽出
   const fromRegex = /FROM\s+([a-zA-Z0-9_$.]+)(?:\s+(?:AS\s+)?([a-zA-Z0-9_$]+))?/i;
-  const fromMatch = sql.match(fromRegex);
+  const fromMatch = (sql || '').match(fromRegex);
   if (fromMatch) {
     const rawTable = fromMatch[1];
     const alias = fromMatch[2] || rawTable.split('.').pop();
@@ -1120,11 +1864,13 @@ function fallbackRegexParse(sql, result, schemaData) {
 
     result.tables.push({
       id: `main_${alias}`,
+      scopeId: 'main',
       type: 'table',
       schema: parts.length > 1 ? parts[0] : null,
       name: name,
       alias: alias,
       label: alias,
+      hasSchemaDef: false,
       columns: [],
       innerAst: null,
       sourceTableIds: []
@@ -1134,20 +1880,23 @@ function fallbackRegexParse(sql, result, schemaData) {
   // JOIN 句の救出
   const joinRegex = /(INNER|LEFT|RIGHT|FULL)?\s*JOIN\s+([a-zA-Z0-9_$.]+)(?:\s+(?:AS\s+)?([a-zA-Z0-9_$]+))?\s+ON\s+([^WHERE|GROUP|ORDER|HAVING|LIMIT]+)/gi;
   let match;
-  while ((match = joinRegex.exec(sql)) !== null) {
+  while ((match = joinRegex.exec(sql || '')) !== null) {
     const rawTable = match[2];
     const alias = match[3] || rawTable.split('.').pop();
     const parts = rawTable.split('.');
     const name = parts.length > 1 ? parts[1] : parts[0];
     const condition = match[4].trim();
+    const rightTableId = `main_${alias}`;
 
     result.tables.push({
-      id: `main_${alias}`,
+      id: rightTableId,
+      scopeId: 'main',
       type: 'table',
       schema: parts.length > 1 ? parts[0] : null,
       name: name,
       alias: alias,
       label: alias,
+      hasSchemaDef: false,
       columns: [],
       innerAst: null,
       sourceTableIds: []
@@ -1155,13 +1904,17 @@ function fallbackRegexParse(sql, result, schemaData) {
 
     result.joins.push({
       id: `fallback_join_${alias}`,
+      scopeId: 'main',
+      leftTableId: result.tables[0] ? result.tables[0].id : '',
       leftTableAlias: result.tables[0] ? result.tables[0].alias : '',
       leftColumn: '',
+      rightTableId,
       rightTableAlias: alias,
       rightColumn: '',
       joinType: (match[1] || 'INNER') + ' JOIN',
       condition: condition,
-      isImplicit: false
+      isImplicit: false,
+      referencedColumns: []
     });
   }
 }
