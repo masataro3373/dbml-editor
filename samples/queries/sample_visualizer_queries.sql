@@ -178,3 +178,71 @@ INNER JOIN mst_customers cust
   ON acc.customer_id = cust.customer_id
 WHERE tx.tx_status = 'SETTLED'
 ORDER BY jh.accounting_date DESC, jh.journal_id ASC, je.entry_line_no ASC;
+
+
+-- -----------------------------------------------------------------------------
+-- 【サンプル6】複合クエリ（ネストサブクエリ ＋ CASE文 ＋ View/Synonym） (対象スキーマ: sales_order)
+--  WITH句・FROMインラインビュー・WHERE/CASE内サブクエリ・ネストCASE・DBML未定義Viewを含む総合確認クエリ
+-- -----------------------------------------------------------------------------
+WITH pending_allocations AS (
+  SELECT
+    o.ORDER_NO,
+    o.ORDER_DATE,
+    o.PARTNER_CODE,
+    o.SALES_DEPT_CODE,
+    d.LINE_NO,
+    d.ITEM_CODE,
+    d.WAREHOUSE_CODE,
+    d.ORDER_QTY - d.SHIPPED_QTY AS UNSHIPPED_QTY,
+    d.LINE_AMOUNT
+  FROM TRN_ORDERS o
+  INNER JOIN TRN_ORDER_DETAILS d
+    ON o.ORDER_NO = d.ORDER_NO
+  WHERE o.ORDER_STATUS IN ('NEW', 'ALLOCATED')
+    AND d.LINE_STATUS = 'OPEN'
+)
+SELECT
+  dept.DEPT_NAME,
+  p.PARTNER_NAME,
+  pa.ORDER_NO,
+  i.ITEM_NAME,
+  inv_sum.TOTAL_AVAILABLE_QTY,
+  vcs.CREDIT_LIMIT,
+  CASE
+    WHEN pa.UNSHIPPED_QTY <= 0 THEN 'COMPLETED'
+    WHEN EXISTS (
+      SELECT 1
+      FROM TRN_INVENTORIES inv_chk
+      WHERE inv_chk.ITEM_CODE = pa.ITEM_CODE
+        AND inv_chk.WAREHOUSE_CODE = pa.WAREHOUSE_CODE
+        AND inv_chk.AVAILABLE_QTY >= pa.UNSHIPPED_QTY
+    ) THEN
+      CASE
+        WHEN vcs.CURRENT_BALANCE + pa.LINE_AMOUNT <= vcs.CREDIT_LIMIT THEN 'READY_TO_SHIP'
+        ELSE 'CREDIT_HOLD'
+      END
+    ELSE 'BACKORDER'
+  END AS FULFILLMENT_STATUS
+FROM pending_allocations pa
+INNER JOIN MST_PARTNERS p
+  ON pa.PARTNER_CODE = p.PARTNER_CODE
+INNER JOIN MST_DEPARTMENTS dept
+  ON pa.SALES_DEPT_CODE = dept.DEPT_CODE
+INNER JOIN MST_ITEMS i
+  ON pa.ITEM_CODE = i.ITEM_CODE
+LEFT JOIN (
+  SELECT
+    inv.ITEM_CODE,
+    SUM(inv.AVAILABLE_QTY) AS TOTAL_AVAILABLE_QTY
+  FROM TRN_INVENTORIES inv
+  GROUP BY inv.ITEM_CODE
+) inv_sum
+  ON pa.ITEM_CODE = inv_sum.ITEM_CODE
+LEFT JOIN V_PARTNER_CREDIT_SUMMARY vcs
+  ON p.PARTNER_CODE = vcs.PARTNER_CODE
+WHERE p.PARTNER_CODE IN (
+  SELECT p2.PARTNER_CODE
+  FROM MST_PARTNERS p2
+  WHERE p2.STATUS_CODE = 'ACTIVE'
+)
+ORDER BY pa.ORDER_DATE DESC, pa.ORDER_NO ASC, pa.LINE_NO ASC;

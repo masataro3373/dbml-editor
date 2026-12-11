@@ -14,7 +14,7 @@ import { PureZipReader } from '../server/services/plugins-service.js';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-// プロジェクトルート (dbml-editor-v2)、親ディレクトリ、およびZIP内ルートフォルダ名 (dbml-editor) の設定
+// プロジェクトルート (dbml-editor-v2)、親ディレクトリ、および展開先フォルダ名案内の設定
 const projectRoot = path.resolve(__dirname, '..');
 const parentDir = path.resolve(projectRoot, '..');
 const projectName = 'dbml-editor';
@@ -137,8 +137,8 @@ function collectDeployFiles(dir, base = '') {
         continue;
       }
       results.push({
-        // ZIP内のパスは "dbml-editor/..." とする
-        zipEntryPath: `${projectName}/${relativePath}`.replace(/\\/g, '/'),
+        // 親ディレクトリを含めず、プロジェクトルート直下の相対パスをそのままZIP内パスとする
+        zipEntryPath: relativePath.replace(/\\/g, '/'),
         relativePath,
         fullPath,
       });
@@ -283,22 +283,22 @@ try {
 
   console.log(`  総エントリ数: ${entries.length} 件`);
 
-  // 必須コアファイルの確認
+  // 必須コアファイルの確認（親ディレクトリなしのルート直下パスで検証）
   const requiredFiles = [
-    `${projectName}/Dockerfile`,
-    `${projectName}/docker-compose.yml`,
-    `${projectName}/package.json`,
-    `${projectName}/package-lock.json`,
-    `${projectName}/vite.config.js`,
-    `${projectName}/README.md`,
-    `${projectName}/DEPLOY_GUIDE.md`,
-    `${projectName}/SERVER_ADMIN_GUIDE.md`,
-    `${projectName}/LICENSE.md`,
-    `${projectName}/THIRD_PARTY_LICENSES.md`,
-    `${projectName}/server/app.js`,
-    `${projectName}/server/scripts/manage-users.js`,
-    `${projectName}/client/index.html`,
-    `${projectName}/plugins/.gitkeep`,
+    'Dockerfile',
+    'docker-compose.yml',
+    'package.json',
+    'package-lock.json',
+    'vite.config.js',
+    'README.md',
+    'DEPLOY_GUIDE.md',
+    'SERVER_ADMIN_GUIDE.md',
+    'LICENSE.md',
+    'THIRD_PARTY_LICENSES.md',
+    'server/app.js',
+    'server/scripts/manage-users.js',
+    'client/index.html',
+    'plugins/.gitkeep',
   ];
 
   for (const req of requiredFiles) {
@@ -308,17 +308,18 @@ try {
   }
 
   // プラグイン ZIP が同梱されていないことの確認（プラグインは別ビルド）
-  const pluginEntries = entries.filter((e) => e.startsWith(`${projectName}/plugins/`) && e.endsWith('.zip'));
+  const pluginEntries = entries.filter((e) => e.startsWith('plugins/') && e.endsWith('.zip'));
   assert(pluginEntries.length === 0, `プラグイン ZIP が混入しています: ${pluginEntries.join(', ')}`);
   console.log('  ✅ プラグイン ZIP 非同梱（本体のみ最小構成）を確認');
 
   // 除外対象ファイルが含まれていないことの確認
-  for (const badPattern of ['node_modules/', '/logs/', '/storage/', '/dist/', '/scripts/', '/tests/', '/samples/']) {
-    // server/scripts/manage-users.js は許可対象のためルート直下の /scripts/, /tests/, /samples/ を検査
+  for (const dirName of ['node_modules', 'logs', 'storage', 'dist', 'scripts', 'tests', 'samples']) {
+    // server/scripts/manage-users.js は許可対象のため、scripts / tests / samples はルート直下のみ検査
+    const isRootOnly = dirName === 'scripts' || dirName === 'tests' || dirName === 'samples';
     const leak = entries.find((e) =>
-      (badPattern === '/scripts/' || badPattern === '/tests/' || badPattern === '/samples/')
-        ? e.startsWith(`${projectName}${badPattern}`)
-        : e.includes(badPattern)
+      isRootOnly
+        ? e.startsWith(`${dirName}/`)
+        : (e.startsWith(`${dirName}/`) || e.includes(`/${dirName}/`))
     );
     assert(!leak, `除外対象が含まれています: ${leak}`);
   }
@@ -329,8 +330,8 @@ try {
   console.log('========================================================');
   console.log('\n🚀 サーバーでのデプロイ・起動手順（詳細は DEPLOY_GUIDE.md を参照）:');
   console.log('--------------------------------------------------');
-  console.log('1. ZIPファイルを転送して解凍:');
-  console.log(`   unzip ${zipFileName}`);
+  console.log('1. ZIPファイルを転送して任意のディレクトリへ解凍:');
+  console.log(`   unzip ${zipFileName} -d ${projectName}`);
   console.log(`   cd ${projectName}`);
   console.log('2. （任意）別途ビルドしたプラグイン .zip を plugins/ に配置:');
   console.log('   cp /path/to/*.zip ./plugins/');

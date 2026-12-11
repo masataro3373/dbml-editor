@@ -296,6 +296,13 @@
   color: var(--text-primary, #f1f5f9);
   border: 1px solid rgba(249, 115, 22, 0.45);
 }
+/* 日本語コメント: DBML未定義オブジェクト（VIEW / SYNONYM等）用バッジ */
+.qv-badge-viewsyn {
+  background: rgba(6, 182, 212, 0.18);
+  color: var(--text-primary, #f1f5f9);
+  border: 1px dashed rgba(6, 182, 212, 0.55);
+  cursor: help;
+}
 
 /* ─── 右側ペイン: ビジュアライザーキャンバス ─── */
 .qv-canvas-pane {
@@ -325,7 +332,93 @@
   height: 100%;
   overflow: visible;
   pointer-events: none;
-  z-index: 5;
+  z-index: 20;
+}
+
+/* 日本語コメント: WITH句 (CTE) 等のスコープコンテナボックス（フラットDOM配置・背景はパン透過） */
+.qv-scope-box {
+  position: absolute;
+  z-index: 1;
+  pointer-events: none;
+  border-radius: 10px;
+  border: 1.5px dashed rgba(168, 85, 247, 0.55);
+  background: rgba(168, 85, 247, 0.05);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
+  box-sizing: border-box;
+}
+
+.qv-scope-header {
+  pointer-events: auto;
+  cursor: grab;
+  height: 38px;
+  padding: 0 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-top-left-radius: 9px;
+  border-top-right-radius: 9px;
+  background: linear-gradient(135deg, rgba(168, 85, 247, 0.24), rgba(168, 85, 247, 0.08));
+  border-bottom: 1px solid rgba(168, 85, 247, 0.35);
+  color: var(--text-primary, #f1f5f9);
+  font-size: 0.82rem;
+  font-weight: 700;
+  user-select: none;
+}
+
+.qv-scope-header:active {
+  cursor: grabbing;
+}
+
+.qv-scope-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 日本語コメント: ネスト深さに応じた背景トーン・コントラスト調整（多階層入れ子視認性向上） */
+.qv-scope-box[data-depth="1"] {
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
+}
+.qv-scope-box[data-depth="2"],
+.qv-scope-box[data-depth="3"] {
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32);
+}
+
+/* 日本語コメント: サブクエリスコープのコンテキスト別カラー（FROM / SELECT / WHERE / CASE） */
+.qv-scope-box.type-subquery.is-subquery-from {
+  border-color: rgba(20, 184, 166, 0.65);
+  background: rgba(20, 184, 166, 0.06);
+}
+.qv-scope-box.type-subquery.is-subquery-from .qv-scope-header {
+  background: linear-gradient(135deg, rgba(20, 184, 166, 0.26), rgba(20, 184, 166, 0.09));
+  border-bottom-color: rgba(20, 184, 166, 0.38);
+}
+
+.qv-scope-box.type-subquery.is-subquery-select {
+  border-color: rgba(59, 130, 246, 0.65);
+  background: rgba(59, 130, 246, 0.06);
+}
+.qv-scope-box.type-subquery.is-subquery-select .qv-scope-header {
+  background: linear-gradient(135deg, rgba(59, 130, 246, 0.26), rgba(59, 130, 246, 0.09));
+  border-bottom-color: rgba(59, 130, 246, 0.38);
+}
+
+.qv-scope-box.type-subquery.is-subquery-where {
+  border-color: rgba(245, 158, 11, 0.65);
+  background: rgba(245, 158, 11, 0.06);
+}
+.qv-scope-box.type-subquery.is-subquery-where .qv-scope-header {
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.26), rgba(245, 158, 11, 0.09));
+  border-bottom-color: rgba(245, 158, 11, 0.38);
+}
+
+.qv-scope-box.type-subquery.is-subquery-case {
+  border-color: rgba(236, 72, 153, 0.65);
+  background: rgba(236, 72, 153, 0.06);
+}
+.qv-scope-box.type-subquery.is-subquery-case .qv-scope-header {
+  background: linear-gradient(135deg, rgba(236, 72, 153, 0.26), rgba(236, 72, 153, 0.09));
+  border-bottom-color: rgba(236, 72, 153, 0.38);
 }
 
 /* ノードカード (テーブル / CTE / サブクエリ) */
@@ -338,7 +431,7 @@
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
   cursor: grab;
   user-select: none;
-  z-index: 2;
+  z-index: 10;
   transition: box-shadow 0.15s ease, border-color 0.15s ease;
 }
 
@@ -368,6 +461,15 @@
 .qv-node-card.type-table .qv-node-header {
   background: linear-gradient(135deg, color-mix(in srgb, var(--primary, #007acc) 24%, transparent), color-mix(in srgb, var(--primary, #007acc) 8%, transparent));
   color: var(--text-primary, #f1f5f9);
+}
+
+/* 日本語コメント: DBML未定義オブジェクト（VIEW / SYNONYM等）カード */
+.qv-node-card.is-undefined-obj {
+  border-style: dashed;
+  border-color: rgba(6, 182, 212, 0.55);
+}
+.qv-node-card.is-undefined-obj .qv-node-header {
+  background: linear-gradient(135deg, rgba(6, 182, 212, 0.22), rgba(6, 182, 212, 0.06));
 }
 
 /* WITH句 (CTE) 仮想ノード */
@@ -523,7 +625,7 @@
   display: flex;
   align-items: center;
   gap: 2px;
-  min-width: 38px;
+  min-width: 46px;
   justify-content: flex-end;
 }
 
@@ -547,7 +649,7 @@
   border-radius: 30px;
   backdrop-filter: blur(10px);
   box-shadow: var(--shadow-lg, 0 6px 24px rgba(0, 0, 0, 0.35));
-  z-index: 20;
+  z-index: 30;
   white-space: nowrap;
 }
 
@@ -755,4 +857,121 @@
   border-color: #ff9800;
   color: #ffffff;
   box-shadow: 0 0 6px rgba(255, 152, 0, 0.55);
+}
+
+/* 日本語コメント: Step 4 サブクエリスコープコンテナ一括ハイライト */
+.qv-scope-box.is-highlighted {
+  border-color: #ff9800 !important;
+  border-style: solid !important;
+  box-shadow: 0 0 0 2px rgba(255, 152, 0, 0.45), 0 8px 24px rgba(255, 152, 0, 0.25) !important;
+}
+.qv-scope-box.is-highlighted > .qv-scope-header {
+  background: linear-gradient(135deg, rgba(255, 152, 0, 0.38), rgba(255, 152, 0, 0.16)) !important;
+  border-bottom-color: rgba(255, 152, 0, 0.55) !important;
+}
+
+/* 日本語コメント: Step 4 左パネル CASE分岐構造バッジ ＆ アコーディオンツリー */
+.qv-case-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 3px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  background: rgba(236, 72, 153, 0.18);
+  color: var(--text-primary, #f1f5f9);
+  border: 1px solid rgba(236, 72, 153, 0.5);
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+.qv-case-badge:hover {
+  background: rgba(236, 72, 153, 0.32);
+  border-color: rgba(236, 72, 153, 0.8);
+}
+
+.qv-case-tree-row td {
+  padding: 6px 10px 8px 16px !important;
+  background-color: rgba(236, 72, 153, 0.05) !important;
+  border-bottom: 1px solid var(--border-color, #333333);
+}
+.qv-case-tree-row:hover td {
+  background-color: rgba(236, 72, 153, 0.08) !important;
+}
+
+.qv-case-tree {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-family: var(--font-mono, monospace);
+  font-size: 0.71rem;
+  cursor: pointer;
+}
+
+.qv-case-subject {
+  font-weight: 700;
+  color: #f472b6;
+  margin-bottom: 2px;
+}
+
+.qv-case-branch {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding-left: 10px;
+  border-left: 2px solid rgba(236, 72, 153, 0.4);
+}
+
+.qv-case-branch-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 5px;
+  line-height: 1.4;
+}
+
+.qv-case-kw {
+  display: inline-block;
+  padding: 0 4px;
+  border-radius: 2px;
+  font-size: 0.65rem;
+  font-weight: 700;
+}
+.qv-case-kw.is-when {
+  background: rgba(59, 130, 246, 0.22);
+  color: #93c5fd;
+}
+.qv-case-kw.is-then {
+  background: rgba(16, 185, 129, 0.22);
+  color: #6ee7b7;
+}
+.qv-case-kw.is-else {
+  background: rgba(245, 158, 11, 0.22);
+  color: #fcd34d;
+}
+
+.qv-case-sub-badge {
+  display: inline-block;
+  padding: 0 5px;
+  border-radius: 3px;
+  font-size: 0.65rem;
+  font-weight: 600;
+  background: rgba(20, 184, 166, 0.2);
+  color: #5eead4;
+  border: 1px solid rgba(20, 184, 166, 0.45);
+}
+
+.qv-case-nested {
+  margin-top: 2px;
+  padding-left: 10px;
+  border-left: 2px dashed rgba(168, 85, 247, 0.45);
+}
+
+.qv-case-nest-label {
+  font-size: 0.65rem;
+  font-weight: 700;
+  color: #c084fc;
+  margin-bottom: 2px;
 }

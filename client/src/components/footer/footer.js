@@ -30,7 +30,7 @@ export class DbeFooter {
         <span class="dbe-footer-stat" id="footer-table-count">
           ${t('footer.table_count', { count: 0 })}
         </span>
-        <span class="dbe-footer-version">v2.1.0</span>
+        <span class="dbe-footer-version">v2.2.0</span>
       </div>
     `;
 
