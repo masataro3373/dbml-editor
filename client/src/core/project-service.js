@@ -439,6 +439,8 @@ export const projectService = {
           appStore.state.project = null;
           appStore.state.tables = [];
           appStore.state.tableGroups = [];
+          // 日本語コメント: 最後のスキーマ削除時に notes も確実にクリア
+          appStore.state.notes = [];
           appStore.state.refs = [];
           appStore.emit('schema:changed', null);
           appStore.emit('model:updated', appStore.state);

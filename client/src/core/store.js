@@ -110,6 +110,7 @@ class AppStore {
     this.state.project = null;
     this.state.tables = [];
     this.state.tableGroups = [];
+    this.state.notes = [];
     this.state.refs = [];
     this.emit('project:empty');
     this.emit('projectMeta:updated', null);
@@ -292,6 +293,105 @@ class AppStore {
       if (item.dirty) return true;
     }
     return false;
+  }
+
+  /**
+   * 状態のディープコピーを作成する内部ヘルパー
+   * @param {*} value
+   * @returns {*}
+   */
+  _deepClone(value) {
+    if (value === null || value === undefined || typeof value !== 'object') {
+      return value;
+    }
+    if (typeof structuredClone === 'function') {
+      try {
+        return structuredClone(value);
+      } catch {
+        // 日本語コメント: structuredClone で複製できない値が含まれる場合は JSON 経由にフォールバック
+      }
+    }
+    return JSON.parse(JSON.stringify(value));
+  }
+
+  /**
+   * 保存失敗時のロールバック用スナップショットを作成
+   * @returns {Object} ロールバック用スナップショット
+   */
+  createRollbackSnapshot() {
+    // 日本語コメント: schemas Map と erds Map の各エントリを個別にディープコピーして退避
+    const schemasCopy = new Map();
+    if (this.state.schemas instanceof Map) {
+      for (const [key, entry] of this.state.schemas.entries()) {
+        schemasCopy.set(key, this._deepClone(entry));
+      }
+    }
+
+    const erdsCopy = new Map();
+    if (this.state.erds instanceof Map) {
+      for (const [key, entry] of this.state.erds.entries()) {
+        erdsCopy.set(key, this._deepClone(entry));
+      }
+    }
+
+    return {
+      activeSchema: this.state.activeSchema,
+      activeErdId: this.state.activeErdId,
+      projectMeta: this._deepClone(this.state.projectMeta),
+      schemas: schemasCopy,
+      erds: erdsCopy,
+      project: this._deepClone(this.state.project),
+      tables: this._deepClone(this.state.tables || []),
+      tableGroups: this._deepClone(this.state.tableGroups || []),
+      notes: this._deepClone(this.state.notes || []),
+      refs: this._deepClone(this.state.refs || []),
+    };
+  }
+
+  /**
+   * スナップショットからメモリ上の状態をロールバック復元し、UI整合性イベントを通知
+   * @param {Object} snapshot - createRollbackSnapshot() の戻り値
+   */
+  restoreRollbackSnapshot(snapshot) {
+    if (!snapshot) return;
+
+    const restoredSchemas = new Map();
+    if (snapshot.schemas instanceof Map) {
+      for (const [key, entry] of snapshot.schemas.entries()) {
+        restoredSchemas.set(key, this._deepClone(entry));
+      }
+    }
+
+    const restoredErds = new Map();
+    if (snapshot.erds instanceof Map) {
+      for (const [key, entry] of snapshot.erds.entries()) {
+        restoredErds.set(key, this._deepClone(entry));
+      }
+    }
+
+    this.state.activeSchema = snapshot.activeSchema ?? null;
+    this.state.activeErdId = snapshot.activeErdId ?? null;
+    this.state.projectMeta = this._deepClone(snapshot.projectMeta ?? null);
+    this.state.schemas = restoredSchemas;
+    this.state.erds = restoredErds;
+    this.state.project = this._deepClone(snapshot.project ?? null);
+    this.state.tables = this._deepClone(snapshot.tables || []);
+    this.state.tableGroups = this._deepClone(snapshot.tableGroups || []);
+    this.state.notes = this._deepClone(snapshot.notes || []);
+    this.state.refs = this._deepClone(snapshot.refs || []);
+
+    // 日本語コメント: アクティブスキーマの方言状態も復元
+    if (this.state.activeSchema && this.state.schemas.has(this.state.activeSchema)) {
+      const activeEntry = this.state.schemas.get(this.state.activeSchema);
+      const databaseType = activeEntry?.model?.project?.databaseType || this.state.project?.databaseType;
+      this.state.activeDialect = dialectManager.resolve(databaseType);
+    }
+
+    // 日本語コメント: 復元後に各ビュー・コンポーネントの再描画を促すイベントを通知
+    this.emit('projectMeta:updated', this.state.projectMeta);
+    this.emit('schemas:updated', this.state.schemas);
+    this.emit('erds:updated', this.state.erds);
+    this.emit('model:updated', this.state);
   }
 
   /**

@@ -203,12 +203,16 @@ export class DbeTableGroupListView {
     }
 
     const updatedGroups = (appStore.state.tableGroups || []).filter(g => g.name !== groupName);
+    // 日本語コメント: 保存失敗時のメモリロールバック用スナップショットを退避
+    const snapshot = appStore.createRollbackSnapshot();
 
     try {
+      // 日本語コメント: notes の引き継ぎ漏れ防止のため明示指定
       appStore.setModel({
         project: appStore.state.project,
         tables: appStore.state.tables,
         tableGroups: updatedGroups,
+        notes: appStore.state.notes,
         refs: appStore.state.refs,
       });
 
@@ -216,6 +220,8 @@ export class DbeTableGroupListView {
       this.update();
     } catch (err) {
       console.error('テーブルグループ削除エラー:', err);
+      // 日本語コメント: 保存失敗時はメモリ上の変更をスナップショットから復元
+      appStore.restoreRollbackSnapshot(snapshot);
       // 日本語コメント: テーブルグループ削除失敗アラートの多言語化
       alert(t('table_group_list.alert_delete_failed', { error: err.message || err }));
     }

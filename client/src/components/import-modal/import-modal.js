@@ -804,7 +804,8 @@ export class DbeImportModal {
                 <div class="dbe-import-dropzone-icon">📊</div>
                 <div class="dbe-import-dropzone-text">${t('importModal.placeholderExcelDrop')}</div>
                 <div class="dbe-import-dropzone-subtext">${t('importModal.formatExcelSheets')}</div>
-                <input type="file" class="dbe-import-file-input" id="excelFileInput" accept=".xlsx,.xlsm,.xls,.csv">
+                <!-- 日本語コメント: read-excel-file 移行に伴い .xlsx / .xlsm のみ受け付け -->
+                <input type="file" class="dbe-import-file-input" id="excelFileInput" accept=".xlsx,.xlsm">
               </div>
             </div>
 
@@ -1220,8 +1221,8 @@ export class DbeImportModal {
     this.selectedFile = file;
     const reader = new FileReader();
 
-    // Excel または ZIP はバイナリ (ArrayBuffer) として読み込む
-    const isBinary = /\.(xlsx|xlsm|xls|zip)$/i.test(file.name);
+    // 日本語コメント: Excel (.xlsx / .xlsm) または ZIP はバイナリ (ArrayBuffer) として読み込む
+    const isBinary = /\.(xlsx|xlsm|zip)$/i.test(file.name);
 
     reader.onload = (e) => {
       if (isBinary) {
@@ -1548,6 +1549,8 @@ export class DbeImportModal {
     }
 
     appStore.showLoading(t('importModal.loadingErd'));
+    // 日本語コメント: 保存失敗時のメモリロールバック用スナップショットを退避
+    const snapshot = appStore.createRollbackSnapshot();
     try {
       let erdData;
       try {
@@ -1606,6 +1609,8 @@ export class DbeImportModal {
       this.element.style.display = 'none';
       alert(t('importModal.successErdImport', { name: erdName }));
     } catch (err) {
+      // 日本語コメント: インポート保存失敗時はメモリ上の変更をスナップショットから復元
+      appStore.restoreRollbackSnapshot(snapshot);
       alert(t('importModal.errErdImportFailed', { error: err.message }));
     } finally {
       appStore.hideLoading();

@@ -11,6 +11,10 @@ import { generateShortId } from '../../core/id-generator.js';
 import { renderTableColorBar } from '../../core/table-colors.js';
 import './erd-view.css';
 
+// 日本語コメント: ER図キャンバスのズーム倍率下限・上限
+const ERD_MIN_ZOOM = 0.25;
+const ERD_MAX_ZOOM = 2.5;
+
 export class DbeErdView {
   constructor(container) {
     this.container = container;
@@ -343,7 +347,6 @@ export class DbeErdView {
     this.boxesLayer = this.container.querySelector('#erd-boxes-layer');
     this.svgLayer = this.container.querySelector('#erd-svg-layer');
     this.zoomText = this.container.querySelector('#erd-zoom-level');
-    this.erdTitleEl = this.container.querySelector('#erd-badge-title');
 
     this.updateCanvasTransform();
   }
@@ -458,7 +461,6 @@ export class DbeErdView {
         e.target.closest('.erd-top-controls') ||
         e.target.closest('.erd-port') ||
         e.target.closest('.erd-edge-modal') ||
-        e.target.closest('.erd-title-badge') ||
         e.target.closest('.erd-edge-badge')
       ) {
         return;
@@ -639,10 +641,11 @@ export class DbeErdView {
         const mouseY = e.clientY - rect.top;
         const canvasMouseX = (mouseX - this.panX) / this.scale;
         const canvasMouseY = (mouseY - this.panY) / this.scale;
+        // 日本語コメント: 統一ズーム定数を使用して倍率をクランプ
         if (e.deltaY < 0) {
-          this.scale = Math.min(this.scale + zoomFactor, 3.0);
+          this.scale = Math.min(this.scale + zoomFactor, ERD_MAX_ZOOM);
         } else {
-          this.scale = Math.max(this.scale - zoomFactor, 0.2);
+          this.scale = Math.max(this.scale - zoomFactor, ERD_MIN_ZOOM);
         }
         this.panX = mouseX - canvasMouseX * this.scale;
         this.panY = mouseY - canvasMouseY * this.scale;
@@ -772,8 +775,9 @@ export class DbeErdView {
     }
 
     this.container.querySelector('#chk-show-fks').addEventListener('change', (e) => {
+      // 日本語コメント: 自動FK線のみ表示/非表示を切り替えるため再描画する（手動リレーション線は常に表示）
       this.showFKs = e.target.checked;
-      this.svgLayer.style.display = this.showFKs ? 'block' : 'none';
+      this.drawEdges();
     });
 
     this.container.querySelector('#chk-show-memos').addEventListener('change', (e) => {
@@ -844,8 +848,8 @@ export class DbeErdView {
     this.container.querySelector('#btn-delete-box-modal').addEventListener('click', () => {
       this.deleteBoxModal();
     });
-    // カラーパレット選択
-    const swatches = this.container.querySelectorAll('.erd-box-color-palette .erd-color-swatch');
+    // 日本語コメント: グループ枠モーダル専用のカラーパレットセレクタに限定（Noteモーダルとの競合防止）
+    const swatches = this.container.querySelectorAll('#box-modal-color-palette .erd-color-swatch');
     swatches.forEach(swatch => {
       swatch.addEventListener('click', () => {
         swatches.forEach(s => s.classList.remove('selected'));
@@ -886,15 +890,6 @@ export class DbeErdView {
         this.saveInfoModal();
       }
     });
-
-    // 14. 左上ER図インジケーターのダブルクリック編集
-    const titleBadge = this.container.querySelector('.erd-title-badge');
-    if (titleBadge) {
-      titleBadge.addEventListener('dblclick', (e) => {
-        e.stopPropagation();
-        this.openInfoModal();
-      });
-    }
 
     // 15. 右上コントロールパネルの開閉トグル（最小化/展開）
     const controlsPanel = this.container.querySelector('#erd-top-controls');
@@ -949,7 +944,8 @@ export class DbeErdView {
     const mouseX = clientX - rect.left;
     const mouseY = clientY - rect.top;
 
-    const newScale = Math.min(Math.max(this.scale * factor, 0.25), 2.5);
+    // 日本語コメント: 統一ズーム定数を使用して倍率をクランプ
+    const newScale = Math.min(Math.max(this.scale * factor, ERD_MIN_ZOOM), ERD_MAX_ZOOM);
     const scaleRatio = newScale / this.scale;
 
     this.panX = mouseX - (mouseX - this.panX) * scaleRatio;
@@ -1006,10 +1002,6 @@ export class DbeErdView {
       });
     }
 
-    if (this.erdTitleEl) {
-      this.erdTitleEl.textContent = erdData.name || i18n.t('erd.title');
-    }
-
     // 日本語コメント: テーブル幅設定（wide / normal）のUIおよびキャンバスクラスへの反映
     const isWide = this.layoutData.tableWidth === 'wide';
     const chkWide = this.container.querySelector('#chk-wide-mode');
@@ -1037,7 +1029,6 @@ export class DbeErdView {
     if (this.boxesLayer) this.boxesLayer.innerHTML = '';
     const infoCard = this.canvasElement?.querySelector('.erd-info-card');
     if (infoCard) infoCard.remove();
-    if (this.erdTitleEl) this.erdTitleEl.textContent = i18n.t('erd.title');
   }
 
   /**
@@ -2048,7 +2039,8 @@ export class DbeErdView {
     }
 
     // 2. 手動作成リレーション線 (layoutData.edges)
-    if (this.showFKs && this.layoutData?.edges) {
+    // 日本語コメント: 手動リレーション線は showFKs の状態に関わらず常に描画する
+    if (this.layoutData?.edges) {
       this.layoutData.edges.forEach(edge => {
         // 日本語コメント: v1仕様に基づき table_instanceId (または instanceId) による厳密なノード特定
         const fromId = edge.from?.table_instanceId || edge.from?.instanceId;
@@ -2373,7 +2365,8 @@ export class DbeErdView {
 
     const scaleX = containerW / contentW;
     const scaleY = containerH / contentH;
-    this.scale = Math.min(Math.max(Math.min(scaleX, scaleY), 0.35), 1.0);
+    // 日本語コメント: 下限は統一ズーム定数を参照し、上限は拡大しすぎ防止のため1.0に制限
+    this.scale = Math.min(Math.max(Math.min(scaleX, scaleY), ERD_MIN_ZOOM), Math.min(1.0, ERD_MAX_ZOOM));
 
     this.panX = (containerW - (maxX + minX) * this.scale) / 2;
     this.panY = (containerH - (maxY + minY) * this.scale) / 2;
@@ -2881,8 +2874,8 @@ export class DbeErdView {
     }
 
     // 2. リレーション線 (背面: 不要なボタンや操作イベント要素を除外して埋め込み)
-    // 日本語コメント: drawEdges() で描画された zero-to-one / zero-to-many のバッジおよび fromBadgeW / toBadgeW 動的プレート幅のSVG要素がそのまま忠実に埋め込まれます
-    if (this.showFKs && this.svgLayer) {
+    // 日本語コメント: drawEdges() で描画された zero-to-one / zero-to-many のバッジおよび fromBadgeW / toBadgeW 動的プレート幅のSVG要素がそのまま忠実に埋め込まれます（showFKs === false 時は自動FK線のみスキップ済みで手動リレーション線は維持されます）
+    if (this.svgLayer) {
       const sanitizedSvg = this.svgLayer.innerHTML
         .replace(/<button[\s\S]*?<\/button>/gi, '')
         .replace(/\bon[a-z]+\s*=\s*"[^"]*"/gi, '');
@@ -3311,7 +3304,8 @@ export class DbeErdView {
 
     const backdrop = this.container.querySelector('#erd-box-modal-backdrop');
     const labelInput = this.container.querySelector('#box-modal-label-input');
-    const swatches = this.container.querySelectorAll('.erd-box-color-palette .erd-color-swatch');
+    // 日本語コメント: グループ枠モーダル専用のカラーパレットセレクタに限定
+    const swatches = this.container.querySelectorAll('#box-modal-color-palette .erd-color-swatch');
 
     labelInput.value = box.label || '';
     swatches.forEach(swatch => {
@@ -3423,10 +3417,6 @@ export class DbeErdView {
     this.layoutData.info.description = titleInput.value.trim() || 'ER Diagram';
     this.layoutData.info.version = versionInput.value.trim() || '1.0.0';
     this.layoutData.info.memo = memoInput ? memoInput.value.trim() : '';
-
-    if (this.erdTitleEl) {
-      this.erdTitleEl.textContent = this.layoutData.info.description;
-    }
 
     // 日本語コメント: キャンバス内浮動カードのタイトル・バージョン・概要メモ表示を更新
     this.drawInfoCard();

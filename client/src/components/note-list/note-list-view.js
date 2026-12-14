@@ -207,6 +207,8 @@ export class DbeNoteListView {
     }
 
     const updatedNotes = (appStore.state.notes || []).filter(n => n.name !== noteName);
+    // 日本語コメント: 保存失敗時のメモリロールバック用スナップショットを退避
+    const snapshot = appStore.createRollbackSnapshot();
 
     try {
       appStore.setModel({
@@ -221,6 +223,8 @@ export class DbeNoteListView {
       this.update();
     } catch (err) {
       console.error('ノート削除エラー:', err);
+      // 日本語コメント: 保存失敗時はメモリ上の変更をスナップショットから復元
+      appStore.restoreRollbackSnapshot(snapshot);
       // 日本語コメント: ノート削除失敗アラートの多言語化
       alert(t('note_list.alert_delete_failed', { error: err.message || err }));
     }

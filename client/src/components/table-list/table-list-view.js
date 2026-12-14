@@ -397,6 +397,8 @@ export class DbeTableListView {
     const confirmMsg = t('table_list.delete_confirm', { name: tableName });
     if (!confirm(confirmMsg)) return;
 
+    // 日本語コメント: 保存失敗時のメモリロールバック用スナップショットを退避
+    const snapshot = appStore.createRollbackSnapshot();
     try {
       // 日本語コメント: 大文字小文字を区別せず削除対象テーブル・関連外部キー・TableGroup内テーブル参照を除去
       const targetUpper = String(tableName || '').toUpperCase();
@@ -436,6 +438,8 @@ export class DbeTableListView {
       // 日本語コメント: テーブル削除完了ステータスメッセージの多言語化
       appStore.emit('status:message', t('table_list.status_deleted', { name: tableName }));
     } catch (err) {
+      // 日本語コメント: 保存失敗時はメモリ上の変更をスナップショットから復元
+      appStore.restoreRollbackSnapshot(snapshot);
       // 日本語コメント: テーブル削除失敗ダイアログの多言語化
       alert(t('table_list.alert_delete_failed', { error: err.message }));
     }
