@@ -32,7 +32,7 @@ export default {
     user_lang: '表示言語',
     user_theme: 'テーマ',
     about_title: 'DBML Editor について',
-    about_version: 'バージョン: 2.2.0',
+    about_version: 'バージョン: 2.2.1',
     about_desc: '複数スキーマ、DBMS方言連動、クロススキーマERDに対応したDBMLモデリングツールです。',
     about_close: '閉じる',
     feature_coming_soon: '「{feature}」機能は現在準備中です。',
@@ -685,13 +685,13 @@ export default {
     labelCsvSkipHeader: "1行目はヘッダー行としてスキップ",
     labelCsvArea: "CSV/TSV ファイルをドロップ、またはクリックして選択",
     placeholderCsvDrop: "CSV/TSV ファイルをドロップして読み込むこともできます",
-    // 日本語コメント: ER/Studio Excel設計書インポート関連文言
-    descExcel: "ER/Studio の「テーブル一覧」および「エンティティ-属性」シート（全25列）を含むExcelファイル（.xlsx / .xls / .csv）を取り込みます。",
+    // 日本語コメント: ER/Studio Excel設計書インポート関連文言 (.xlsx / .xlsm 対応)
+    descExcel: "ER/Studio の「テーブル一覧」および「エンティティ-属性」シート（全25列）を含むExcelファイル（.xlsx / .xlsm）を取り込みます。",
     placeholderExcelSchema: "例: er_studio_schema",
     labelMergeSettings: "マージ設定",
     optMergeMetaOnly: "論理名、説明文のみマージ（インデックス・PK・物理型を保護）",
     optMergeColumns: "カラム追加/削除をマージ（Excel側のカラム構成に同期）",
-    labelExcelArea: "Excel設計書ファイル (.xlsx, .xlsm, .xls, .csv)",
+    labelExcelArea: "Excel設計書ファイル (.xlsx, .xlsm)",
     placeholderExcelDrop: "Excelファイルをドラッグ＆ドロップ、またはクリックして選択",
     formatExcelSheets: "対応シート: 「テーブル一覧」「エンティティ-属性」",
     // 日本語コメント: ER図 (JSON) インポート関連文言

@@ -2,11 +2,14 @@
 // サーバー管理者が本体に導入し、プラグインへの利用を許可するサードパーティライブラリをここで一括管理します。
 // プラグインマニフェスト (plugin.json) の "requires" に宣言されたライブラリ名と一致するものが PluginContext.libs 経由で渡されます。
 
-import * as XLSX from 'xlsx';
 import ejs from 'ejs';
 
 export const PLUGIN_LIBS = {
-  xlsx: XLSX,
+  // 日本語コメント: read-excel-file のブラウザ向けエントリを遅延ロードして実行する非同期ラッパー
+  'read-excel-file': async (input, options) => {
+    const { default: readXlsxFile } = await import('read-excel-file/browser');
+    return readXlsxFile(input, options);
+  },
   ejs: ejs,
 };
 

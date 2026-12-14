@@ -212,7 +212,7 @@ docker compose down
 ```bash
 npm run pack:deploy
 ```
-* ルート直下にプラグイン一式同梱の `dbml-editor-2.2.0.zip` が純 Node.js（OS依存なし）で自動生成されます。
+* ルート直下にプラグイン一式同梱の `dbml-editor-2.2.1.zip` が純 Node.js（OS依存なし）で自動生成されます。
 * 展開後、対象サーバーで `npm ci --omit=dev` および `npm start` を実行するだけで即座に稼働します。
 
 ### 3. スタンドアロン起動 (Node.js 直接実行)

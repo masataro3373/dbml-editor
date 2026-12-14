@@ -576,12 +576,15 @@ export class TableGroupModal {
     }
 
     if (saveBtn) saveBtn.disabled = true;
+    // 日本語コメント: 保存失敗時のメモリロールバック用スナップショットを退避
+    const snapshot = appStore.createRollbackSnapshot();
     try {
-      // モデルを更新
+      // モデルを更新（notes の引き継ぎ漏れ防止のため明示指定）
       appStore.setModel({
         project: appStore.state.project,
         tables: appStore.state.tables,
         tableGroups: updatedGroups,
+        notes: appStore.state.notes,
         refs: appStore.state.refs,
       });
 
@@ -594,6 +597,8 @@ export class TableGroupModal {
       this.close();
     } catch (err) {
       console.error('TableGroup保存エラー:', err);
+      // 日本語コメント: 保存失敗時はメモリ上の変更をスナップショットから復元
+      appStore.restoreRollbackSnapshot(snapshot);
       this.setError(t('table_group_modal.err_save_failed', { message: err.message || err }));
     } finally {
       if (saveBtn) saveBtn.disabled = false;

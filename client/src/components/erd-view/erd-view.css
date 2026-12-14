@@ -569,38 +569,6 @@
   box-shadow: 0 0 10px rgba(46, 160, 67, 0.5);
 }
 
-/* 左上ERD情報インジケーター */
-.erd-title-badge {
-  position: absolute;
-  top: 16px;
-  left: 16px;
-  background: var(--erd-panel-bg, var(--bg-card, rgba(24, 31, 42, 0.88)));
-  border: 1px solid var(--border-color, #38455a);
-  padding: 8px 14px;
-  border-radius: 8px;
-  backdrop-filter: blur(10px);
-  box-shadow: var(--shadow-md, 0 4px 18px rgba(0, 0, 0, 0.35));
-  z-index: 100;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  cursor: pointer;
-  transition: background-color 0.15s, border-color 0.15s, box-shadow 0.15s;
-}
-
-.erd-title-badge:hover {
-  background: var(--bg-secondary, rgba(30, 41, 59, 0.95));
-  border-color: var(--primary, #58a6ff);
-  box-shadow: 0 6px 22px rgba(88, 166, 255, 0.25);
-}
-
-.erd-title-badge h4 {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--text-primary, #fff);
-}
-
 /* 日本語コメント: 検索ボックスラッパー (クリアボタン配置用) */
 .erd-search-wrapper {
   position: relative;

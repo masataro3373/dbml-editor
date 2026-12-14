@@ -33,7 +33,7 @@ export default {
     user_lang: 'Display Language',
     user_theme: 'Theme',
     about_title: 'About DBML Editor',
-    about_version: 'Version: 2.2.0',
+    about_version: 'Version: 2.2.1',
     about_desc: 'DBML modeling tool supporting multi-schema, DBMS dialects, and cross-schema ER diagrams.',
     about_close: 'Close',
     feature_coming_soon: 'The "{feature}" feature is currently under development.',
@@ -686,13 +686,13 @@ export default {
     labelCsvSkipHeader: "Skip first line as header",
     labelCsvArea: "Drop CSV/TSV file or click to browse",
     placeholderCsvDrop: "You can also drag & drop CSV/TSV files here",
-    // 日本語コメント: ER/Studio Excel設計書インポート関連文言 (英語)
-    descExcel: 'Import Excel files (.xlsx / .xls / .csv) containing "Table List" and "Entity-Attribute" sheets (25 columns) from ER/Studio.',
+    // 日本語コメント: ER/Studio Excel設計書インポート関連文言 (英語・.xlsx / .xlsm 対応)
+    descExcel: 'Import Excel files (.xlsx / .xlsm) containing "Table List" and "Entity-Attribute" sheets (25 columns) from ER/Studio.',
     placeholderExcelSchema: 'e.g. er_studio_schema',
     labelMergeSettings: 'Merge Settings',
     optMergeMetaOnly: 'Merge logical names and notes only (protect indexes, PK, and physical types)',
     optMergeColumns: 'Merge column additions/deletions (sync with Excel column structure)',
-    labelExcelArea: 'Excel specification file (.xlsx, .xlsm, .xls, .csv)',
+    labelExcelArea: 'Excel specification file (.xlsx, .xlsm)',
     placeholderExcelDrop: 'Drag & drop Excel file or click to select',
     formatExcelSheets: 'Supported sheets: "Table List", "Entity-Attribute"',
     // 日本語コメント: ER図 (JSON) インポート関連文言

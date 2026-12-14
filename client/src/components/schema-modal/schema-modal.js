@@ -337,32 +337,37 @@ export class SchemaModal {
       custom: currentCustom,
     };
 
-    schemaData.model = {
-      ...model,
-      project: updatedProject,
-    };
-    // 日本語コメント: 対象スキーマを未保存(dirty)・DBML再生成対象(dbmlDirty)としてマーク
-    appStore.markSchemaDirty(this.targetSchemaName);
-
-    // アクティブスキーマならストア状態も同期
-    if (this.targetSchemaName === appStore.state.activeSchema) {
-      appStore.setModel({
-        project: updatedProject,
-        tables: model.tables || [],
-        tableGroups: model.tableGroups || [],
-        notes: model.notes || [],
-        refs: model.refs || [],
-      });
-    } else {
-      appStore.emit('model:updated', appStore.state);
-    }
+    // 日本語コメント: 保存失敗時のメモリロールバック用スナップショットを退避
+    const snapshot = appStore.createRollbackSnapshot();
 
     try {
+      schemaData.model = {
+        ...model,
+        project: updatedProject,
+      };
+      // 日本語コメント: 対象スキーマを未保存(dirty)・DBML再生成対象(dbmlDirty)としてマーク
+      appStore.markSchemaDirty(this.targetSchemaName);
+
+      // アクティブスキーマならストア状態も同期
+      if (this.targetSchemaName === appStore.state.activeSchema) {
+        appStore.setModel({
+          project: updatedProject,
+          tables: model.tables || [],
+          tableGroups: model.tableGroups || [],
+          notes: model.notes || [],
+          refs: model.refs || [],
+        });
+      } else {
+        appStore.emit('model:updated', appStore.state);
+      }
+
       // サーバーへ一括保存
       await projectService.saveProject();
       appStore.emit('status:message', t('schema_modal.saved_message', { name: this.targetSchemaName }));
       this.hide();
     } catch (err) {
+      // 日本語コメント: 保存失敗時はメモリ上の変更をスナップショットから復元
+      appStore.restoreRollbackSnapshot(snapshot);
       alert(t('schema_modal.err_save_failed', { message: err.message }));
     }
   }

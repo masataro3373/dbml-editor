@@ -154,6 +154,8 @@ export class NoteModal {
     const updatedNotes = [...currentNotes, newNote];
 
     if (saveBtn) saveBtn.disabled = true;
+    // 日本語コメント: 保存失敗時のメモリロールバック用スナップショットを退避
+    const snapshot = appStore.createRollbackSnapshot();
     try {
       appStore.setModel({
         project: appStore.state.project,
@@ -171,6 +173,8 @@ export class NoteModal {
       this.close();
     } catch (err) {
       console.error('Note作成エラー:', err);
+      // 日本語コメント: 保存失敗時はメモリ上の変更をスナップショットから復元
+      appStore.restoreRollbackSnapshot(snapshot);
       this.setError(t('note_modal.err_save_failed', { message: err.message || err }));
     } finally {
       if (saveBtn) saveBtn.disabled = false;

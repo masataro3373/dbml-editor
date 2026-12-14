@@ -232,26 +232,36 @@ export class DbeSchemaListView {
       input.addEventListener('change', async (e) => {
         const schema = input.getAttribute('data-schema');
         const checked = e.target.checked;
-        const sData = appStore.state.schemas?.get(schema);
-        if (sData) {
-          sData.visible = checked;
-        }
+        // 日本語コメント: 保存失敗時のメモリロールバック用スナップショットを退避
+        const snapshot = appStore.createRollbackSnapshot();
 
-        // projectMeta内の該当エントリも同期
-        if (appStore.state.projectMeta?.files?.schemas) {
-          const entry = appStore.state.projectMeta.files.schemas.find(s => s.filename === schema || s.name === schema);
-          if (entry) {
-            entry.visible = checked;
+        try {
+          const sData = appStore.state.schemas?.get(schema);
+          if (sData) {
+            sData.visible = checked;
           }
-        }
 
-        appStore.emit('schemas:updated', appStore.state.schemas);
-        await projectService.saveProject({ skipRegenerateActive: true });
-        // 日本語コメント: ツリー表示切り替えステータスメッセージの多言語化
-        appStore.emit('status:message', t('schema_list.status_visible_toggled', {
-          name: schema,
-          status: checked ? t('schema_list.status_enabled') : t('schema_list.status_disabled'),
-        }));
+          // projectMeta内の該当エントリも同期
+          if (appStore.state.projectMeta?.files?.schemas) {
+            const entry = appStore.state.projectMeta.files.schemas.find(s => s.filename === schema || s.name === schema);
+            if (entry) {
+              entry.visible = checked;
+            }
+          }
+
+          appStore.emit('schemas:updated', appStore.state.schemas);
+          await projectService.saveProject({ skipRegenerateActive: true });
+          // 日本語コメント: ツリー表示切り替えステータスメッセージの多言語化
+          appStore.emit('status:message', t('schema_list.status_visible_toggled', {
+            name: schema,
+            status: checked ? t('schema_list.status_enabled') : t('schema_list.status_disabled'),
+          }));
+        } catch (err) {
+          // 日本語コメント: 保存失敗時はメモリ状態とチェックボックス表示を元に戻す
+          e.target.checked = !checked;
+          appStore.restoreRollbackSnapshot(snapshot);
+          alert(t('project.err_save_failed', { error: err.message || err }));
+        }
       });
     });
 

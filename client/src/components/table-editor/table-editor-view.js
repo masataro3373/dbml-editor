@@ -2908,6 +2908,9 @@ export class DbeTableEditorView {
       return;
     }
 
+    // 日本語コメント: 保存失敗時のメモリロールバック用スナップショットを退避（refs内の直接変更前に取得）
+    const snapshot = appStore.createRollbackSnapshot();
+
     // 4. tables 配列の更新
     const tables = [...(appStore.state.tables || [])];
     const targetIdx = tables.findIndex(t => t.name.toUpperCase() === (oldTableName ? oldTableName.toUpperCase() : ''));
@@ -2968,11 +2971,13 @@ export class DbeTableEditorView {
     try {
       await projectService.saveProject();
       appStore.emit('status:message', t('project.save_success'));
+
+      // 8. 詳細ビューへ遷移（保存成功時のみ遷移）
+      appStore.emit('table:select', newTableName);
     } catch (err) {
+      // 日本語コメント: 保存失敗時はメモリ上の変更をスナップショットから復元し、画面遷移を中止
+      appStore.restoreRollbackSnapshot(snapshot);
       alert(t('project.err_save_failed', { error: err.message }));
     }
-
-    // 8. 詳細ビューへ遷移
-    appStore.emit('table:select', newTableName);
   }
 }

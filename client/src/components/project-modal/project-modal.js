@@ -115,6 +115,9 @@ export class ProjectModal {
       return;
     }
 
+    // 日本語コメント: 保存失敗時のメモリロールバック用スナップショットを退避
+    const snapshot = appStore.createRollbackSnapshot();
+
     try {
       appStore.state.projectMeta.info = {
         ...(appStore.state.projectMeta.info || {}),
@@ -135,6 +138,8 @@ export class ProjectModal {
       appStore.emit('status:message', t('project_modal.saved_message'));
       this.hide();
     } catch (err) {
+      // 日本語コメント: 保存失敗時はメモリ上の変更をスナップショットから復元
+      appStore.restoreRollbackSnapshot(snapshot);
       alert(t('project_modal.err_save_failed', { message: err.message }));
     }
   }
